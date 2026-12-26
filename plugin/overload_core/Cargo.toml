@@ -19,3 +19,4 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 # Config: config/config.toml.
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+getrandom = "0.2"

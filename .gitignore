@@ -7,6 +7,7 @@
 /test-server/run/
 /test-server/horizon/
 /test-server/game-files/
+/test-server/resources/
 /test-server/logs/
 /test-server/backups/
 /test-server/.prepared/

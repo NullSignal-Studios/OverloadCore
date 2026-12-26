@@ -1,0 +1,320 @@
+//! `config/config.toml`: one TOML file with a section per module.
+//!
+//! [`load_or_create`] reads it through Horizon's config storage, writes the default file on first
+//! start and falls back to defaults (without overwriting the broken file) when parsing fails.
+
+use mod_api::{ConfigFileError, ConfigPath, ServerHost};
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG_FILE: &str = "config.toml";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OverloadConfig {
+    /// Record module events into the SQLite audit log.
+    pub log_events: bool,
+    pub auth: AuthConfig,
+    pub antibot: AntiBotConfig,
+    pub antigrief: AntiGriefConfig,
+}
+
+impl Default for OverloadConfig {
+    fn default() -> Self {
+        Self {
+            log_events: true,
+            auth: AuthConfig::default(),
+            antibot: AntiBotConfig::default(),
+            antigrief: AntiGriefConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    pub enabled: bool,
+    /// An unauthenticated player is disconnected after this many seconds.
+    pub login_timeout_secs: u64,
+    pub min_password_len: usize,
+    pub max_password_len: usize,
+    /// Failed `/login` attempts allowed inside `failure_window_secs`.
+    pub max_login_attempts: u32,
+    pub failure_window_secs: u64,
+    /// Temporary lockout after too many failed attempts.
+    pub lockout_secs: u64,
+    pub messages: AuthMessages,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            login_timeout_secs: 60,
+            min_password_len: 6,
+            max_password_len: 64,
+            max_login_attempts: 5,
+            failure_window_secs: 300,
+            lockout_secs: 60,
+            messages: AuthMessages::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthMessages {
+    pub prompt_registered: String,
+    pub prompt_register: String,
+    pub already_authenticated: String,
+    pub not_authenticated: String,
+    pub not_registered: String,
+    pub already_registered: String,
+    pub password_mismatch: String,
+    pub password_length: String,
+    pub password_whitespace: String,
+    pub password_same: String,
+    pub register_ok: String,
+    pub login_ok: String,
+    pub login_failed: String,
+    pub login_locked: String,
+    pub changepass_ok: String,
+    pub old_password_wrong: String,
+    pub timeout: String,
+    pub storage_error: String,
+    pub player_only: String,
+    pub usage: String,
+}
+
+impl Default for AuthMessages {
+    fn default() -> Self {
+        Self {
+            prompt_registered: "Введите пароль: /login <пароль>".into(),
+            prompt_register: "Вы ещё не зарегистрированы. Введите: /register <пароль> <пароль>".into(),
+            already_authenticated: "Вы уже авторизованы.".into(),
+            not_authenticated: "Сначала войдите в аккаунт: /login <пароль>".into(),
+            not_registered: "Сначала зарегистрируйтесь: /register <пароль> <пароль>".into(),
+            already_registered: "Вы уже зарегистрированы. Используйте /login <пароль>.".into(),
+            password_mismatch: "Пароли не совпадают.".into(),
+            password_length: "Длина пароля должна быть от {min} до {max} символов.".into(),
+            password_whitespace: "Пароль не должен содержать пробелы.".into(),
+            password_same: "Новый пароль должен отличаться от старого.".into(),
+            register_ok: "Регистрация успешна. Добро пожаловать!".into(),
+            login_ok: "Вход выполнен.".into(),
+            login_failed: "Неверный пароль. Осталось попыток: {left}.".into(),
+            login_locked: "Слишком много попыток входа. Повторите через {seconds} с.".into(),
+            changepass_ok: "Пароль изменён.".into(),
+            old_password_wrong: "Старый пароль неверен.".into(),
+            timeout: "Время на вход истекло. Войдите снова.".into(),
+            storage_error: "Ошибка хранилища авторизации. Сообщите администратору.".into(),
+            player_only: "Команда доступна только игроку.".into(),
+            usage: "Использование: /register <пароль> <пароль>, /login <пароль>, /changepass <старый> <новый>".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AntiBotConfig {
+    pub enabled: bool,
+    /// Accepted connections per IP inside `window_secs`; the next one blocks the IP.
+    pub max_connections_per_minute: usize,
+    /// Maximum simultaneous sessions from one IP.
+    pub max_sessions_per_ip: usize,
+    /// Sliding window, in seconds, for connection counting.
+    pub window_secs: u64,
+    /// How long a flooding IP stays blocked, in seconds.
+    pub block_duration_secs: u64,
+    /// IP addresses that bypass every anti-bot check.
+    pub whitelist: Vec<String>,
+    pub messages: AntiBotMessages,
+}
+
+impl Default for AntiBotConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_connections_per_minute: 20,
+            max_sessions_per_ip: 3,
+            window_secs: 60,
+            block_duration_secs: 600,
+            whitelist: vec!["127.0.0.1".into(), "::1".into()],
+            messages: AntiBotMessages::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AntiBotMessages {
+    pub ip_blocked: String,
+    pub too_many_sessions: String,
+    pub flood_kick: String,
+}
+
+impl Default for AntiBotMessages {
+    fn default() -> Self {
+        Self {
+            ip_blocked: "Ваш IP временно заблокирован из-за подозрительной активности. Попробуйте позже.".into(),
+            too_many_sessions: "Слишком много одновременных подключений с вашего IP.".into(),
+            flood_kick: "Подключение с вашего IP временно ограничено из-за флуда.".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AntiGriefConfig {
+    pub enabled: bool,
+    pub chat: ChatLimitConfig,
+    pub commands: CommandLimitConfig,
+    pub packets: PacketLimitConfig,
+    pub clicks: ClickLimitConfig,
+}
+
+impl Default for AntiGriefConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            chat: ChatLimitConfig::default(),
+            commands: CommandLimitConfig::default(),
+            packets: PacketLimitConfig::default(),
+            clicks: ClickLimitConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatLimitConfig {
+    pub enabled: bool,
+    pub max_messages: usize,
+    pub window_secs: u64,
+    pub message: String,
+}
+
+impl Default for ChatLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_messages: 4,
+            window_secs: 5,
+            message: "Не спамьте в чат: подождите {seconds} с.".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommandLimitConfig {
+    pub enabled: bool,
+    pub max_commands: usize,
+    pub window_secs: u64,
+    pub message: String,
+}
+
+impl Default for CommandLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_commands: 8,
+            window_secs: 5,
+            message: "Слишком много команд: подождите {seconds} с.".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PacketLimitConfig {
+    pub enabled: bool,
+    pub max_packets_per_second: usize,
+}
+
+impl Default for PacketLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_packets_per_second: 400,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClickLimitConfig {
+    pub enabled: bool,
+    pub max_clicks_per_second: usize,
+}
+
+impl Default for ClickLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_clicks_per_second: 12,
+        }
+    }
+}
+
+pub fn config_path() -> ConfigPath {
+    ConfigPath::new(CONFIG_FILE).expect("static config file name")
+}
+
+/// Renders the config as TOML text (used when creating a default `config.toml`).
+pub fn render(config: &OverloadConfig) -> Result<String, String> {
+    let body = toml::to_string(config).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "# OverloadCore configuration.\n\
+         # Changes take effect after a server restart.\n\n{body}"
+    ))
+}
+
+/// Writes the full config through Horizon's config file storage.
+pub fn save(host: &dyn ServerHost, config: &OverloadConfig) -> Result<(), String> {
+    let text = render(config)?;
+    host.config_files()
+        .write(&config_path(), text.as_bytes())
+        .map_err(|e| format!("config/{CONFIG_FILE}: {e}"))
+}
+
+/// Outcome of reading `config/config.toml` at server start.
+#[derive(Debug)]
+pub enum LoadResult {
+    Loaded(OverloadConfig),
+    /// The file did not exist; defaults are active and were written (or attempted).
+    Created {
+        config: OverloadConfig,
+        write_error: Option<String>,
+    },
+    /// The file exists but could not be parsed; defaults are active and the file was left untouched.
+    Fallback { config: OverloadConfig, error: String },
+}
+
+pub fn load_or_create(host: &dyn ServerHost) -> LoadResult {
+    match host.config_files().read(&config_path()) {
+        Ok(bytes) => match std::str::from_utf8(&bytes) {
+            Ok(text) => match toml::from_str::<OverloadConfig>(text) {
+                Ok(config) => LoadResult::Loaded(config),
+                Err(error) => LoadResult::Fallback {
+                    config: OverloadConfig::default(),
+                    error: format!("config/{CONFIG_FILE}: {error}"),
+                },
+            },
+            Err(error) => LoadResult::Fallback {
+                config: OverloadConfig::default(),
+                error: format!("config/{CONFIG_FILE}: invalid UTF-8 ({error})"),
+            },
+        },
+        Err(ConfigFileError::NotFound) => {
+            let config = OverloadConfig::default();
+            let write_error = save(host, &config).err();
+            LoadResult::Created {
+                config,
+                write_error,
+            }
+        }
+        Err(error) => LoadResult::Fallback {
+            config: OverloadConfig::default(),
+            error: format!("config/{CONFIG_FILE}: {error}"),
+        },
+    }
+}

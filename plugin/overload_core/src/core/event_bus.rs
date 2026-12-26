@@ -1,0 +1,162 @@
+//! Internal synchronous event bus. The runtime publishes high-level [`CoreEvent`]s; subscribers
+//! (currently the SQLite audit writer, and future modules) are called in registration order.
+
+use std::{sync::{Arc, RwLock}, time::Duration};
+
+/// Why a connection or login was refused by the anti-bot guard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockReason {
+    Flood,
+    TooManySessions,
+}
+
+impl BlockReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flood => "flood",
+            Self::TooManySessions => "too_many_sessions",
+        }
+    }
+}
+
+/// High-level events on the internal bus. Horizon hooks are translated into these by the runtime.
+#[derive(Clone, Debug)]
+pub enum CoreEvent {
+    ServerStarted { dedicated: bool },
+    ServerStopping,
+    PlayerJoined { uuid: u128, name: String, address: Option<String> },
+    PlayerLeft { uuid: u128, name: String },
+    PlayerRegistered { uuid: u128, name: String },
+    PlayerAuthenticated { uuid: u128, name: String },
+    LoginFailed { uuid: u128, name: String, attempts: u32 },
+    LoginTimedOut { uuid: u128, name: String },
+    PasswordChanged { uuid: u128, name: String },
+    ChatBlocked { uuid: u128, name: String, retry_after: Duration },
+    CommandBlocked { uuid: u128, name: String, retry_after: Duration },
+    ConnectionBlocked { address: String, reason: BlockReason },
+    SessionsKicked { address: String, count: usize },
+}
+
+impl CoreEvent {
+    /// `(kind, player, detail)` for the audit log, or `None` for events not worth a row.
+    pub fn audit(&self) -> Option<(&'static str, Option<String>, String)> {
+        let uuid_hex = |uuid: u128| format!("{uuid:032x}");
+        let retry_secs = |duration: Duration| duration.as_secs().max(1);
+        Some(match self {
+            Self::ServerStarted { dedicated } => (
+                "server_started",
+                None,
+                format!("dedicated={dedicated}"),
+            ),
+            Self::ServerStopping => ("server_stopping", None, String::new()),
+            Self::PlayerJoined { uuid, name, address } => (
+                "player_joined",
+                Some(name.clone()),
+                format!("uuid={} address={}", uuid_hex(*uuid), address.as_deref().unwrap_or("-")),
+            ),
+            Self::PlayerLeft { uuid, name } => (
+                "player_left",
+                Some(name.clone()),
+                format!("uuid={}", uuid_hex(*uuid)),
+            ),
+            Self::PlayerRegistered { uuid, name } => (
+                "auth_register",
+                Some(name.clone()),
+                format!("uuid={}", uuid_hex(*uuid)),
+            ),
+            Self::PlayerAuthenticated { uuid, name } => (
+                "auth_login",
+                Some(name.clone()),
+                format!("uuid={}", uuid_hex(*uuid)),
+            ),
+            Self::LoginFailed { uuid, name, attempts } => (
+                "auth_login_failed",
+                Some(name.clone()),
+                format!("uuid={} attempts={attempts}", uuid_hex(*uuid)),
+            ),
+            Self::LoginTimedOut { uuid, name } => (
+                "auth_timeout",
+                Some(name.clone()),
+                format!("uuid={}", uuid_hex(*uuid)),
+            ),
+            Self::PasswordChanged { uuid, name } => (
+                "auth_changepass",
+                Some(name.clone()),
+                format!("uuid={}", uuid_hex(*uuid)),
+            ),
+            Self::ChatBlocked { uuid, name, retry_after } => (
+                "chat_rate_limited",
+                Some(name.clone()),
+                format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
+            ),
+            Self::CommandBlocked { uuid, name, retry_after } => (
+                "command_rate_limited",
+                Some(name.clone()),
+                format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
+            ),
+            Self::ConnectionBlocked { address, reason } => (
+                "connection_blocked",
+                None,
+                format!("address={address} reason={}", reason.as_str()),
+            ),
+            Self::SessionsKicked { address, count } => (
+                "sessions_kicked",
+                None,
+                format!("address={address} count={count}"),
+            ),
+        })
+    }
+}
+
+type Handler = Arc<dyn Fn(&CoreEvent) + Send + Sync>;
+
+struct Subscriber {
+    name: &'static str,
+    handler: Handler,
+}
+
+/// Synchronous publish/subscribe bus. Handlers must stay short; the audit handler only writes one row.
+#[derive(Default)]
+pub struct EventBus {
+    subscribers: RwLock<Vec<Subscriber>>,
+}
+
+impl EventBus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn subscribe<F>(&self, name: &'static str, handler: F)
+    where
+        F: Fn(&CoreEvent) + Send + Sync + 'static,
+    {
+        let mut subscribers = self.subscribers.write().unwrap_or_else(|e| e.into_inner());
+        if subscribers.iter().any(|existing| existing.name == name) {
+            return;
+        }
+        subscribers.push(Subscriber {
+            name,
+            handler: Arc::new(handler),
+        });
+    }
+
+    pub fn publish(&self, event: &CoreEvent) {
+        let handlers: Vec<Handler> = {
+            let subscribers = self.subscribers.read().unwrap_or_else(|e| e.into_inner());
+            subscribers
+                .iter()
+                .map(|subscriber| subscriber.handler.clone())
+                .collect()
+        };
+        for handler in handlers {
+            handler(event);
+        }
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.subscribers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+}
