@@ -5,6 +5,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     net::IpAddr,
+    str::FromStr,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -27,6 +28,96 @@ fn normalize_addr(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// An IP address or CIDR network, e.g. `192.168.1.5` or `192.168.0.0/16`.
+///
+/// Used by the anti-bot whitelist so loopback and private LAN ranges can be excluded from the
+/// connection limits without listing every host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpNet {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl IpNet {
+    /// Parses `ADDR` or `ADDR/PREFIX`; the prefix defaults to the full address length.
+    pub fn parse(entry: &str) -> Option<Self> {
+        let entry = entry.trim();
+        let (address, prefix) = match entry.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix)),
+            None => (entry, None),
+        };
+        let mut network: IpAddr = address.trim().parse().ok()?;
+        let max = match network {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        let mut prefix = match prefix {
+            Some(value) => value.trim().parse::<u8>().ok().filter(|value| *value <= max)?,
+            None => max,
+        };
+        if let IpAddr::V6(v6) = network {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                if prefix >= 96 {
+                    network = IpAddr::V4(v4);
+                    prefix -= 96;
+                }
+            }
+        }
+        Some(Self { network, prefix })
+    }
+
+    /// True when `ip` belongs to this address or network.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = normalize_addr(ip);
+        match (self.network, ip) {
+            (IpAddr::V4(network), IpAddr::V4(ip)) => {
+                mask_v4(network, self.prefix) == mask_v4(ip, self.prefix)
+            }
+            (IpAddr::V6(network), IpAddr::V6(ip)) => {
+                mask_v6(network, self.prefix) == mask_v6(ip, self.prefix)
+            }
+            _ => false,
+        }
+    }
+
+    /// `0.0.0.0/0` and `::/0`: dropped from the whitelist so a typo never disables anti-bot.
+    pub fn is_unspecified(&self) -> bool {
+        self.prefix == 0
+            && match self.network {
+                IpAddr::V4(v4) => v4.is_unspecified(),
+                IpAddr::V6(v6) => v6.is_unspecified(),
+            }
+    }
+}
+
+impl FromStr for IpNet {
+    type Err = ();
+
+    fn from_str(entry: &str) -> Result<Self, Self::Err> {
+        Self::parse(entry).ok_or(())
+    }
+}
+
+fn mask_v4(ip: std::net::Ipv4Addr, prefix: u8) -> u32 {
+    let bits = u32::from(ip);
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    bits & mask
+}
+
+fn mask_v6(ip: std::net::Ipv6Addr, prefix: u8) -> u128 {
+    let bits = u128::from(ip);
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u128::MAX << (128 - prefix)
+    };
+    bits & mask
+}
+
 /// Settings for the API's connection guard. Disabled by default.
 #[derive(Clone, Debug)]
 pub struct ConnectionLimits {
@@ -39,8 +130,8 @@ pub struct ConnectionLimits {
     pub max_sessions_per_ip: usize,
     /// How long a flooding IP stays blocked.
     pub block_duration: Duration,
-    /// Addresses that never trigger a check (normalized on insert).
-    pub whitelist: Vec<IpAddr>,
+    /// Addresses or CIDR networks that never trigger a check.
+    pub whitelist: Vec<IpNet>,
 }
 
 impl ConnectionLimits {
@@ -57,7 +148,8 @@ impl ConnectionLimits {
     }
 
     pub fn whitelisted(&self, ip: IpAddr) -> bool {
-        self.whitelist.contains(&ip)
+        let ip = normalize_addr(ip);
+        self.whitelist.iter().any(|network| network.contains(ip))
     }
 }
 
@@ -214,10 +306,17 @@ impl ConnectionState {
     }
 }
 
+/// One physical click/interaction fires several Horizon interaction hooks (both hands, block and
+/// item phases). Hooks of the same click arrive within the same tick, so the click gate reuses its
+/// decision for this long instead of counting every hook call as a separate click.
+const CLICK_DEBOUNCE: Duration = Duration::from_millis(50);
+
 #[derive(Debug)]
 struct TrafficState {
     limits: TrafficLimits,
     buckets: HashMap<(TrafficScope, u128), VecDeque<Instant>>,
+    /// Last click-gate decision per player, used to collapse one interaction's hook fan-out.
+    last_click: HashMap<u128, (Instant, CheckResult)>,
 }
 
 impl TrafficState {
@@ -225,7 +324,20 @@ impl TrafficState {
         Self {
             limits: TrafficLimits::disabled(),
             buckets: HashMap::new(),
+            last_click: HashMap::new(),
         }
+    }
+
+    /// Returns `(verdict, fresh)`: `fresh` is true only when this call counted as a new click.
+    fn check_click(&mut self, uuid: u128, now: Instant) -> (CheckResult, bool) {
+        if let Some((at, result)) = self.last_click.get(&uuid) {
+            if now.saturating_duration_since(*at) < CLICK_DEBOUNCE {
+                return (*result, false);
+            }
+        }
+        let result = self.check(TrafficScope::Click, uuid, now);
+        self.last_click.insert(uuid, (now, result));
+        (result, true)
     }
 
     fn check(&mut self, scope: TrafficScope, uuid: u128, now: Instant) -> CheckResult {
@@ -293,8 +405,7 @@ impl ProtectionChecks {
         limits.whitelist = limits
             .whitelist
             .into_iter()
-            .map(normalize_addr)
-            .filter(|ip| !matches!(ip, IpAddr::V6(v6) if v6.is_unspecified()))
+            .filter(|network| !network.is_unspecified())
             .collect();
         let mut state = self.connection();
         state.limits = limits;
@@ -308,6 +419,7 @@ impl ProtectionChecks {
         let mut state = self.traffic();
         state.limits = limits;
         state.buckets.clear();
+        state.last_click.clear();
     }
 
     /// Disables every check (used while the server is stopping).
@@ -482,10 +594,9 @@ impl ProtectionChecks {
     }
 
     pub fn check_click(&self, uuid: u128) -> CheckResult {
-        let result = self
-            .traffic()
-            .check(TrafficScope::Click, uuid, Instant::now());
-        if !result.is_allowed() {
+        let now = Instant::now();
+        let (result, fresh) = self.traffic().check_click(uuid, now);
+        if fresh && !result.is_allowed() {
             self.stats.clicks.fetch_add(1, Ordering::Relaxed);
         }
         result
@@ -493,7 +604,9 @@ impl ProtectionChecks {
 
     /// Drops traffic buckets for a player who left.
     pub fn forget_player(&self, uuid: u128) {
-        self.traffic().buckets.retain(|(_, key), _| *key != uuid);
+        let mut state = self.traffic();
+        state.buckets.retain(|(_, key), _| *key != uuid);
+        state.last_click.remove(&uuid);
     }
 
     pub fn stats(&self) -> BlockStats {

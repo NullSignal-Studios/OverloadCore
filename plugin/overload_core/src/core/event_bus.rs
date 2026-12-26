@@ -28,11 +28,14 @@ pub enum CoreEvent {
     PlayerLeft { uuid: u128, name: String },
     PlayerRegistered { uuid: u128, name: String },
     PlayerAuthenticated { uuid: u128, name: String },
-    LoginFailed { uuid: u128, name: String, attempts: u32 },
+    LoginFailed { uuid: u128, name: String, attempts: u32, locked: bool },
+    LoginLocked { uuid: u128, name: String, retry_after: Duration },
     LoginTimedOut { uuid: u128, name: String },
     PasswordChanged { uuid: u128, name: String },
     ChatBlocked { uuid: u128, name: String, retry_after: Duration },
     CommandBlocked { uuid: u128, name: String, retry_after: Duration },
+    PacketBlocked { uuid: u128, name: Option<String>, retry_after: Duration },
+    ClickBlocked { uuid: u128, name: Option<String>, retry_after: Duration },
     ConnectionBlocked { address: String, reason: BlockReason },
     SessionsKicked { address: String, count: usize },
 }
@@ -69,10 +72,15 @@ impl CoreEvent {
                 Some(name.clone()),
                 format!("uuid={}", uuid_hex(*uuid)),
             ),
-            Self::LoginFailed { uuid, name, attempts } => (
+            Self::LoginFailed { uuid, name, attempts, locked } => (
                 "auth_login_failed",
                 Some(name.clone()),
-                format!("uuid={} attempts={attempts}", uuid_hex(*uuid)),
+                format!("uuid={} attempts={attempts} locked={locked}", uuid_hex(*uuid)),
+            ),
+            Self::LoginLocked { uuid, name, retry_after } => (
+                "auth_login_locked",
+                Some(name.clone()),
+                format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
             ),
             Self::LoginTimedOut { uuid, name } => (
                 "auth_timeout",
@@ -92,6 +100,16 @@ impl CoreEvent {
             Self::CommandBlocked { uuid, name, retry_after } => (
                 "command_rate_limited",
                 Some(name.clone()),
+                format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
+            ),
+            Self::PacketBlocked { uuid, name, retry_after } => (
+                "packet_rate_limited",
+                name.clone(),
+                format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
+            ),
+            Self::ClickBlocked { uuid, name, retry_after } => (
+                "click_rate_limited",
+                name.clone(),
                 format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
             ),
             Self::ConnectionBlocked { address, reason } => (

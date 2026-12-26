@@ -16,7 +16,7 @@ use std::{
 
 #[allow(unused_imports)]
 pub use checks::{
-    BlockStats, CheckResult, ConnectionLimits, LoginVerdict, ProtectionChecks, TrafficLimit,
+    BlockStats, CheckResult, ConnectionLimits, IpNet, LoginVerdict, ProtectionChecks, TrafficLimit,
     TrafficLimits,
 };
 pub use logger::Logger;

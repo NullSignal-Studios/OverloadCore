@@ -7,10 +7,10 @@
 //! * `server_tick`: logs new blocks to the event bus and disconnects sessions that already
 //!   belong to a freshly blocked IP (temporary auto-kick).
 //!
-//! Whitelisted addresses (`127.0.0.1` and `::1` by default) bypass every check.
+//! Whitelisted addresses and CIDR ranges (loopback and private LAN networks by default) bypass
+//! every check.
 
 use std::{
-    net::IpAddr,
     sync::{LazyLock, Mutex},
     time::Duration,
 };
@@ -19,7 +19,7 @@ use mod_api::{ConnectionAcceptedEvent, Flow, PlayerLoginStartEvent, ServerHost};
 
 use crate::{
     api::{
-        ConnectionLimits, LoginVerdict, OverloadAPI,
+        ConnectionLimits, IpNet, LoginVerdict, OverloadAPI,
         text::colored,
     },
     core::{
@@ -59,10 +59,10 @@ impl OverloadModule for AntiBotModule {
             api.checks().configure_connection(ConnectionLimits::disabled());
             return Ok(());
         }
-        let whitelist: Vec<IpAddr> = cfg
+        let whitelist: Vec<IpNet> = cfg
             .whitelist
             .iter()
-            .filter_map(|entry| entry.trim().parse::<IpAddr>().ok())
+            .filter_map(|entry| entry.trim().parse::<IpNet>().ok())
             .collect();
         api.checks().configure_connection(ConnectionLimits {
             enabled: true,

@@ -603,6 +603,11 @@ fn handle_login(
     };
     let now = Instant::now();
     if let Some(remaining) = lock_remaining(uuid, now) {
+        api.publish(CoreEvent::LoginLocked {
+            uuid,
+            name: session.name.clone(),
+            retry_after: remaining,
+        });
         let text = render(
             &messages.login_locked,
             &[("seconds", remaining.as_secs().max(1).to_string())],
@@ -638,6 +643,7 @@ fn handle_login(
                 uuid,
                 name: session.name.clone(),
                 attempts,
+                locked,
             });
             if locked {
                 let text = render(
@@ -680,6 +686,11 @@ fn handle_changepass(
     };
     let now = Instant::now();
     if let Some(remaining) = lock_remaining(uuid, now) {
+        api.publish(CoreEvent::LoginLocked {
+            uuid,
+            name: session.name.clone(),
+            retry_after: remaining,
+        });
         let text = render(
             &messages.login_locked,
             &[("seconds", remaining.as_secs().max(1).to_string())],
@@ -709,6 +720,7 @@ fn handle_changepass(
                 uuid,
                 name: session.name.clone(),
                 attempts,
+                locked,
             });
             if locked {
                 let text = render(

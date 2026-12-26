@@ -12,8 +12,9 @@
 //! The counters themselves live in the API (`ProtectionChecks`), so other modules can query them.
 
 use std::{
+    collections::HashMap,
     sync::{LazyLock, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use mod_api::{Flow, PlayerCommandEvent, ServerChatEvent};
@@ -55,6 +56,72 @@ fn render_seconds(template: &str, retry_after: Duration) -> String {
     template.replace("{seconds}", &seconds)
 }
 
+/// Packet/click denials are audit events too, but a flood can deny hundreds per second; keep at
+/// most one row per player and action per second.
+const LIMIT_EVENT_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy)]
+enum LimitedAction {
+    Packet,
+    Click,
+}
+
+impl LimitedAction {
+    fn key(self) -> u8 {
+        match self {
+            Self::Packet => 0,
+            Self::Click => 1,
+        }
+    }
+}
+
+static LAST_LIMIT_EVENT: LazyLock<Mutex<HashMap<(u8, u128), Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn limit_event_due(action: LimitedAction, uuid: u128) -> bool {
+    let now = Instant::now();
+    let mut last = LAST_LIMIT_EVENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if last.len() > 256 {
+        last.retain(|_, at| now.saturating_duration_since(*at) < LIMIT_EVENT_INTERVAL);
+    }
+    match last.get(&(action.key(), uuid)) {
+        Some(at) if now.saturating_duration_since(*at) < LIMIT_EVENT_INTERVAL => false,
+        _ => {
+            last.insert((action.key(), uuid), now);
+            true
+        }
+    }
+}
+
+fn clear_limit_events() {
+    LAST_LIMIT_EVENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+fn publish_limited(api: &OverloadAPI, action: LimitedAction, uuid: u128, retry_after: Duration) {
+    if !limit_event_due(action, uuid) {
+        return;
+    }
+    let name = api.sessions().get(uuid).map(|session| session.name);
+    let event = match action {
+        LimitedAction::Packet => CoreEvent::PacketBlocked {
+            uuid,
+            name,
+            retry_after,
+        },
+        LimitedAction::Click => CoreEvent::ClickBlocked {
+            uuid,
+            name,
+            retry_after,
+        },
+    };
+    api.publish(event);
+}
+
 pub struct AntiGriefModule;
 
 pub static ANTIGRIEF: AntiGriefModule = AntiGriefModule;
@@ -71,6 +138,7 @@ impl OverloadModule for AntiGriefModule {
             limits.chat = cfg.chat.clone();
             limits.commands = cfg.commands.clone();
         }
+        clear_limit_events();
         if !cfg.enabled {
             api.checks().configure_traffic(TrafficLimits::disabled());
             return Ok(());
@@ -101,6 +169,7 @@ impl OverloadModule for AntiGriefModule {
     }
 
     fn on_disable(&self, api: &OverloadAPI) {
+        clear_limit_events();
         api.checks().configure_traffic(TrafficLimits::disabled());
     }
 }
@@ -143,18 +212,22 @@ pub fn on_command(api: &OverloadAPI, event: &mut PlayerCommandEvent<'_>) -> Flow
 
 /// `serverbound_packet`: drops packets above the per-second packet budget.
 pub fn on_packet(api: &OverloadAPI, uuid: u128) -> Flow {
-    if api.checks().check_packet(uuid).is_allowed() {
-        Flow::Continue
-    } else {
-        Flow::Cancel
+    match api.checks().check_packet(uuid).retry_after() {
+        None => Flow::Continue,
+        Some(retry_after) => {
+            publish_limited(api, LimitedAction::Packet, uuid, retry_after);
+            Flow::Cancel
+        }
     }
 }
 
 /// Interaction hooks: cancels clicks/actions above the per-second click budget.
 pub fn on_click(api: &OverloadAPI, uuid: u128) -> Flow {
-    if api.checks().check_click(uuid).is_allowed() {
-        Flow::Continue
-    } else {
-        Flow::Cancel
+    match api.checks().check_click(uuid).retry_after() {
+        None => Flow::Continue,
+        Some(retry_after) => {
+            publish_limited(api, LimitedAction::Click, uuid, retry_after);
+            Flow::Cancel
+        }
     }
 }

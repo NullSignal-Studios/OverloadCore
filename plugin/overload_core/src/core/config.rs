@@ -128,9 +128,27 @@ pub struct AntiBotConfig {
     pub window_secs: u64,
     /// How long a flooding IP stays blocked, in seconds.
     pub block_duration_secs: u64,
-    /// IP addresses that bypass every anti-bot check.
+    /// IP addresses or CIDR networks that bypass every anti-bot check.
     pub whitelist: Vec<String>,
     pub messages: AntiBotMessages,
+}
+
+/// Loopback and private LAN ranges: manual tests from this computer or the local network
+/// cannot be locked out by the anti-bot flood limiter. Remove ranges you want to protect.
+pub fn default_whitelist() -> Vec<String> {
+    [
+        "127.0.0.0/8",
+        "::1",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "fc00::/7",
+        "fe80::/10",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 impl Default for AntiBotConfig {
@@ -141,7 +159,7 @@ impl Default for AntiBotConfig {
             max_sessions_per_ip: 3,
             window_secs: 60,
             block_duration_secs: 600,
-            whitelist: vec!["127.0.0.1".into(), "::1".into()],
+            whitelist: default_whitelist(),
             messages: AntiBotMessages::default(),
         }
     }

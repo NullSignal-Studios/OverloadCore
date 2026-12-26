@@ -12,10 +12,10 @@ impl Logger {
         Self
     }
 
-    /// Writes one prefixed line to the server log.
+    /// Writes one line to the server log. Horizon prefixes it with `[mod_id] ` itself, so the
+    /// message must not carry that prefix again.
     pub fn console(&self, host: &mut dyn ServerHost, level: ConsoleLevel, message: impl AsRef<str>) {
-        let line = format!("[{}] {}", MOD_ID, message.as_ref());
-        let _ = host.messages().console_log(MOD_ID, level, &line);
+        let _ = host.messages().console_log(MOD_ID, level, message.as_ref());
     }
 
     pub fn info(&self, host: &mut dyn ServerHost, message: impl AsRef<str>) {
