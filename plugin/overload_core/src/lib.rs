@@ -17,7 +17,7 @@ use mod_api::{
     PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent,
     PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent, RightClickBlockEvent,
     RightClickItemEvent, RunModCommandEvent, ServerChatEvent, ServerHost, ServerStartedEvent,
-    ServerStoppingEvent, ServerTickEvent, ServerTickPhase,
+    ServerStoppingEvent, ServerTickEvent, ServerTickPhase, ServerboundPacketEvent,
     UseItemOnBlockEvent,
 };
 
@@ -46,7 +46,11 @@ fn init_runtime() -> &'static OverloadRuntime {
 
 /// Runs the pre-login guard (`auth`) and then the click rate limit (`antigrief`) for a player.
 fn guard_interaction(rt: &OverloadRuntime, uuid: u128) -> Flow {
-    crate::modules::auth::on_interaction(rt.api(), uuid)
+    let flow = crate::modules::auth::on_interaction(rt.api(), uuid);
+    if !matches!(flow, Flow::Continue) {
+        return flow;
+    }
+    crate::modules::antigrief::on_click(rt.api(), uuid)
 }
 
 /// Same as [`guard_interaction`] for a hook without an explicit player: the acting player is
@@ -126,19 +130,38 @@ impl Hooks for OverloadCore {
         let Some(rt) = runtime() else {
             return Flow::Continue;
         };
-        crate::modules::auth::on_chat(rt.api(), event)
+        let flow = crate::modules::auth::on_chat(rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::antigrief::on_chat(rt.api(), event)
     }
 
     fn player_command(&self, _host: &mut dyn ServerHost, event: &mut PlayerCommandEvent<'_>) -> Flow {
         let Some(rt) = runtime() else {
             return Flow::Continue;
         };
-        crate::modules::auth::on_command(rt.api(), event)
+        let flow = crate::modules::auth::on_command(rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::antigrief::on_command(rt.api(), event)
     }
 
     fn player_move(&self, _host: &mut dyn ServerHost, event: &mut PlayerMoveEvent) -> Flow {
         match runtime() {
             Some(rt) => crate::modules::auth::on_move(rt.api(), event),
+            None => Flow::Continue,
+        }
+    }
+
+    fn serverbound_packet(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut ServerboundPacketEvent<'_>,
+    ) -> Flow {
+        match runtime() {
+            Some(rt) => crate::modules::antigrief::on_packet(rt.api(), event.player),
             None => Flow::Continue,
         }
     }
