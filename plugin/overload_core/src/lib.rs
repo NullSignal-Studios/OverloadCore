@@ -11,10 +11,10 @@ mod modules;
 use std::sync::{Arc, OnceLock};
 
 use mod_api::{
-    AttackEntityEvent, BreakBlockEvent, ContainerClickEvent,
+    AttackEntityEvent, BreakBlockEvent, ConnectionAcceptedEvent, ContainerClickEvent,
     ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
     ItemTossEvent, LeftClickBlockEvent, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
-    PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent,
+    PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent,
     PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent, RightClickBlockEvent,
     RightClickItemEvent, RunModCommandEvent, ServerChatEvent, ServerHost, ServerStartedEvent,
     ServerStoppingEvent, ServerTickEvent, ServerTickPhase,
@@ -85,6 +85,20 @@ impl Hooks for OverloadCore {
     }
 
     // --- connections and sessions (antibot + auth) -----------------------------------------
+
+    fn connection_accepted(&self, event: &mut ConnectionAcceptedEvent<'_>) -> Flow {
+        match runtime() {
+            Some(rt) => crate::modules::antibot::on_connection_accepted(rt.api(), event),
+            None => Flow::Continue,
+        }
+    }
+
+    fn player_login_start(&self, event: &mut PlayerLoginStartEvent<'_>) -> Flow {
+        match runtime() {
+            Some(rt) => crate::modules::antibot::on_login_start(rt.api(), event),
+            None => Flow::Continue,
+        }
+    }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
         if let Some(rt) = runtime() {
