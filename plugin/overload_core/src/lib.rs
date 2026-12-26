@@ -11,10 +11,21 @@ mod modules;
 use std::sync::{Arc, OnceLock};
 
 use mod_api::{
-    Hooks, ServerHost, ServerStartedEvent, ServerStoppingEvent, ServerTickEvent, ServerTickPhase,
+    AttackEntityEvent, BreakBlockEvent, ContainerClickEvent,
+    ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
+    ItemTossEvent, LeftClickBlockEvent, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
+    PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent,
+    PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent, RightClickBlockEvent,
+    RightClickItemEvent, RunModCommandEvent, ServerChatEvent, ServerHost, ServerStartedEvent,
+    ServerStoppingEvent, ServerTickEvent, ServerTickPhase,
+    UseItemOnBlockEvent,
 };
 
-use crate::{api::OverloadAPI, core::module::OverloadModule, core::runtime::OverloadRuntime};
+use crate::{
+    api::OverloadAPI,
+    core::module::OverloadModule,
+    core::runtime::OverloadRuntime,
+};
 
 static RUNTIME: OnceLock<OverloadRuntime> = OnceLock::new();
 
@@ -33,11 +44,27 @@ fn init_runtime() -> &'static OverloadRuntime {
     })
 }
 
+/// Runs the pre-login guard (`auth`) and then the click rate limit (`antigrief`) for a player.
+fn guard_interaction(rt: &OverloadRuntime, uuid: u128) -> Flow {
+    crate::modules::auth::on_interaction(rt.api(), uuid)
+}
+
+/// Same as [`guard_interaction`] for a hook without an explicit player: the acting player is
+/// resolved through the host. Hooks without an acting player are never blocked.
+fn guard_acting(rt: &OverloadRuntime, host: &dyn ServerHost) -> Flow {
+    match host.players().acting_player() {
+        Some(player) => guard_interaction(rt, player.uuid()),
+        None => Flow::Continue,
+    }
+}
+
 #[derive(Default)]
 struct OverloadCore;
 
 #[mod_api::horizon_mod]
 impl Hooks for OverloadCore {
+    // --- lifecycle -------------------------------------------------------------------------
+
     fn server_started(&self, host: &mut dyn ServerHost, event: &mut ServerStartedEvent) {
         init_runtime().start(host, event.dedicated);
     }
@@ -54,6 +81,175 @@ impl Hooks for OverloadCore {
         }
         if let Some(runtime) = runtime() {
             runtime.tick(host);
+        }
+    }
+
+    // --- connections and sessions (antibot + auth) -----------------------------------------
+
+    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        if let Some(rt) = runtime() {
+            crate::modules::auth::on_player_logged_in(host, rt.api(), event.player, event.name);
+        }
+    }
+
+    fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        if let Some(rt) = runtime() {
+            crate::modules::auth::on_player_logged_out(rt.api(), event.player, event.name);
+        }
+    }
+
+    fn player_client_loaded_world(
+        &self,
+        _host: &mut dyn ServerHost,
+        _event: &mut PlayerClientLoadedWorldEvent<'_>,
+    ) {
+        // The login prompt is sent from `player_logged_in` and repeated from the server tick.
+    }
+
+    // --- chat, commands, movement, packets --------------------------------------------------
+
+    fn server_chat(&self, _host: &mut dyn ServerHost, event: &mut ServerChatEvent<'_>) -> Flow {
+        let Some(rt) = runtime() else {
+            return Flow::Continue;
+        };
+        crate::modules::auth::on_chat(rt.api(), event)
+    }
+
+    fn player_command(&self, _host: &mut dyn ServerHost, event: &mut PlayerCommandEvent<'_>) -> Flow {
+        let Some(rt) = runtime() else {
+            return Flow::Continue;
+        };
+        crate::modules::auth::on_command(rt.api(), event)
+    }
+
+    fn player_move(&self, _host: &mut dyn ServerHost, event: &mut PlayerMoveEvent) -> Flow {
+        match runtime() {
+            Some(rt) => crate::modules::auth::on_move(rt.api(), event),
+            None => Flow::Continue,
+        }
+    }
+
+    // --- commands ---------------------------------------------------------------------------
+
+    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        crate::modules::auth::register_commands(event);
+    }
+
+    fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
+        match runtime() {
+            Some(rt) => crate::modules::auth::run_mod_command(host, rt.api(), event),
+            None => Flow::Continue,
+        }
+    }
+
+    // --- interactions -----------------------------------------------------------------------
+
+    fn right_click_block(&self, host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
+        let Some(rt) = runtime() else {
+            return Flow::Continue;
+        };
+        if !matches!(&host, HostSide::Server(_)) {
+            return Flow::Continue;
+        }
+        guard_interaction(rt, event.click.player)
+    }
+
+    fn right_click_item(&self, host: HostSide, event: &mut RightClickItemEvent<'_>) -> Flow {
+        let Some(rt) = runtime() else {
+            return Flow::Continue;
+        };
+        if !matches!(&host, HostSide::Server(_)) {
+            return Flow::Continue;
+        }
+        guard_interaction(rt, event.click.player)
+    }
+
+    fn use_item_on_block(&self, host: HostSide, event: &mut UseItemOnBlockEvent<'_>) -> Flow {
+        let Some(rt) = runtime() else {
+            return Flow::Continue;
+        };
+        if !matches!(&host, HostSide::Server(_)) {
+            return Flow::Continue;
+        }
+        guard_interaction(rt, event.click.player)
+    }
+
+    fn left_click_block(&self, host: &mut dyn ServerHost, _event: &mut LeftClickBlockEvent) -> Flow {
+        match runtime() {
+            Some(rt) => guard_acting(rt, host),
+            None => Flow::Continue,
+        }
+    }
+
+    fn break_block(&self, host: &mut dyn ServerHost, _event: &mut BreakBlockEvent<'_>) -> Flow {
+        match runtime() {
+            Some(rt) => guard_acting(rt, host),
+            None => Flow::Continue,
+        }
+    }
+
+    fn attack_entity(&self, host: &mut dyn ServerHost, _event: &mut AttackEntityEvent<'_>) -> Flow {
+        match runtime() {
+            Some(rt) => guard_acting(rt, host),
+            None => Flow::Continue,
+        }
+    }
+
+    fn entity_interact_specific(
+        &self,
+        host: &mut dyn ServerHost,
+        _event: &mut EntityInteractSpecificEvent<'_>,
+    ) -> Flow {
+        match runtime() {
+            Some(rt) => guard_acting(rt, host),
+            None => Flow::Continue,
+        }
+    }
+
+    fn container_click(&self, _host: &mut dyn ServerHost, event: &mut ContainerClickEvent<'_>) -> Flow {
+        match runtime() {
+            Some(rt) => guard_interaction(rt, event.player),
+            None => Flow::Continue,
+        }
+    }
+
+    fn container_opening(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut ContainerOpeningEvent<'_>,
+    ) -> Flow {
+        match runtime() {
+            Some(rt) => guard_interaction(rt, event.player),
+            None => Flow::Continue,
+        }
+    }
+
+    fn item_toss(&self, _host: &mut dyn ServerHost, event: &mut ItemTossEvent) -> Flow {
+        match runtime() {
+            Some(rt) => guard_interaction(rt, event.player),
+            None => Flow::Continue,
+        }
+    }
+
+    fn player_pick_item(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut PlayerPickItemEvent<'_>,
+    ) -> Flow {
+        match runtime() {
+            Some(rt) => guard_interaction(rt, event.player),
+            None => Flow::Continue,
+        }
+    }
+
+    fn player_swap_hands(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut PlayerSwapHandsEvent<'_>,
+    ) -> Flow {
+        match runtime() {
+            Some(rt) => guard_interaction(rt, event.player),
+            None => Flow::Continue,
         }
     }
 }
