@@ -1,0 +1,21 @@
+[package]
+name = "overload_core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "overload_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pinned SDK, fetched into .horizon/sdk/ by `cargo horizon-mod ...`.
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+# Pure-Rust password hashing (Argon2id).
+argon2 = "0.5"
+# SQLite storage for accounts and audit log (bundled SQLite is built with the C compiler).
+rusqlite = { version = "0.32", features = ["bundled"] }
+# Config: config/config.toml.
+serde = { version = "1", features = ["derive"] }
+toml = "1"

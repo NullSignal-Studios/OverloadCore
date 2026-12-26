@@ -1,0 +1,31 @@
+# OverloadCore — заметки для агентов
+
+## Что это
+Модульный серверный мод для Horizon Server 26.4.1 (Minecraft Java Edition 26.4.1).
+Точка входа — нативный `.hmod`-пакет в `plugin/overload_core/`.
+
+## Правила работы
+- Собирать только против **точного Horizon SDK 26.4.1**: commit `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`,
+  horizon-mixins `4b21053b491513f3991272cca1898e39889de06c`, toolchain Rust `1.99.1` (`x86_64-pc-windows-gnu`).
+- Не выдумывать методы Horizon API. Сигнатуры хуков и типов проверять в SDK / `docs/modding`.
+- Минимум зависимостей и тяжёлых вычислений в хуках. Криптография (Argon2) и SQLite — только в модуле `auth`
+  и через `src/api`.
+- После изменений в `plugin/overload_core/`: `cargo check` (или `cargo horizon-mod check`) и
+  `cargo horizon-mod build`; сборка `.hmod` должна быть чистой.
+- Не коммитить `target/`, `.horizon/`, локальный серверный рантайм (`test-server/run`, `test-server/horizon`,
+  `test-server/game-files`), базы и логи.
+
+## Структура
+- `plugin/overload_core/src/lib.rs` — единственный `impl Hooks`; тонкая маршрутизация событий Horizon в ядро.
+- `src/core/` — конфиг `config/config.toml`, реестр модулей (`OverloadModule`), внутренняя шина событий, рантайм.
+- `src/api/` — фасад `OverloadAPI`: сессии игроков, статус авторизации, проверки антибота/антиспама,
+  логгер, SQLite-хранилище.
+- `src/modules/auth/` — регистрация/вход/смена пароля, Argon2id, SQLite, блокировки до входа, таймаут 60 с.
+- `src/modules/antibot/` — лимиты подключений и сессий с IP, временный блок/кик при флуде, белый список.
+- `src/modules/antigrief/` — rate-limit чата/команд, защита от спама пакетами и кликами.
+- `test-server/` — локальный раннер Horizon Server 26.4.1 и пример конфига.
+
+## Сборка на Windows
+Используется GNU-тулчейн Rust 1.99.1 и `gcc` из w64devkit; `cargo-horizon-mod` собирает `.hmod` в
+`plugin/overload_core/target/horizon-mod/overload_core.hmod` (требуется engine-слайс SDK, он скачивается
+инструментом автоматически). Подробности — в `README.md`.

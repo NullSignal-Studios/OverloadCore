@@ -1,0 +1,13 @@
+id = "overload_core"
+name = "OverloadCore"
+version = "0.1.0"
+description = "Modular server core for Overload: auth, anti-bot and anti-grief protection."
+authors = ["Overload"]
+api = "0.2"
+side = "server"
+capabilities = ["registries"]
+
+[native]
+game = "26.4.1"
+horizon = "0342a42bd8279d6d5ba4b06ef6f3271b797f5667"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"

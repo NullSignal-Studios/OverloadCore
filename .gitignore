@@ -1,0 +1,22 @@
+# Rust build output
+/plugin/overload_core/target/
+/plugin/overload_core/.horizon/
+/plugin/overload_core/**/*.rs.bk
+
+# Local server runtime files
+/test-server/run/
+/test-server/horizon/
+/test-server/game-files/
+/test-server/logs/
+/test-server/backups/
+/test-server/.prepared/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
