@@ -12,12 +12,15 @@
   и через `src/api`.
 - После изменений в `plugin/overload_core/`: `cargo check` (или `cargo horizon-mod check`) и
   `cargo horizon-mod build`; сборка `.hmod` должна быть чистой.
-- Не коммитить `target/`, `.horizon/`, локальный серверный рантайм (`test-server/run`, `test-server/horizon`,
-  `test-server/game-files`), базы и логи.
+- Не коммитить `target/`, `.horizon/`, локальный серверный рантайм (`test-server/engine`, `test-server/horizon`,
+  `test-server/resources`, `test-server/config`, `test-server/horizon-mod-data`, миры, кеши, логи), базы и логи.
+  В `test-server/` отслеживаются только `server.toml`, `start.bat`, `start.sh`, `prepare-engine.ps1`, `eula.txt`.
+- Конфиг мода — `config/overload_core/config.toml` (Horizon отдаёт моду только его папку `config/<mod id>/`;
+  путь `config/config.toml` отклоняется с `ConfigFileError::NotOwned`). Данные — `horizon-mod-data/overload_core/`.
 
 ## Структура
 - `plugin/overload_core/src/lib.rs` — единственный `impl Hooks`; тонкая маршрутизация событий Horizon в ядро.
-- `src/core/` — конфиг `config/config.toml`, реестр модулей (`OverloadModule`), внутренняя шина событий, рантайм.
+- `src/core/` — конфиг `config/overload_core/config.toml`, реестр модулей (`OverloadModule`), внутренняя шина событий, рантайм.
 - `src/api/` — фасад `OverloadAPI`: сессии игроков, статус авторизации, проверки антибота/антиспама,
   логгер, SQLite-хранилище.
 - `src/modules/auth/` — регистрация/вход/смена пароля, Argon2id, SQLite, блокировки до входа, таймаут 60 с.

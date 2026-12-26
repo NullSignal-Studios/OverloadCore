@@ -16,7 +16,7 @@ horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 argon2 = "0.5"
 # SQLite storage for accounts and audit log (bundled SQLite is built with the C compiler).
 rusqlite = { version = "0.32", features = ["bundled"] }
-# Config: config/config.toml.
+# Config: config/overload_core/config.toml.
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 getrandom = "0.2"

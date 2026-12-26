@@ -1,6 +1,6 @@
 //! Anti-grief module: chat, command, packet and click rate limits.
 //!
-//! Each check has its own switch and thresholds in `config/config.toml` under `[antigrief]`:
+//! Each check has its own switch and thresholds in `config/overload_core/config.toml` under `[antigrief]`:
 //!
 //! * `[antigrief.chat]` — `max_messages` per `window_secs` (excess chat is cancelled with a reply);
 //! * `[antigrief.commands]` — `max_commands` per `window_secs` (excess commands are cancelled);

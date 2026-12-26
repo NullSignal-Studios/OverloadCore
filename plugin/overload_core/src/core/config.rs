@@ -1,4 +1,7 @@
-//! `config/config.toml`: one TOML file with a section per module.
+//! `config/overload_core/config.toml`: one TOML file with a section per module.
+//!
+//! Horizon gives each mod its own folder under `config/`; a path outside it is refused. The file
+//! lives at the mod-owned config path (`overload_core/config.toml`).
 //!
 //! [`load_or_create`] reads it through Horizon's config storage, writes the default file on first
 //! start and falls back to defaults (without overwriting the broken file) when parsing fails.
@@ -6,7 +9,8 @@
 use mod_api::{ConfigFileError, ConfigPath, ServerHost};
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_FILE: &str = "config.toml";
+/// Path inside Horizon's config root, owned by this mod (`config/overload_core/config.toml`).
+pub const CONFIG_FILE: &str = "overload_core/config.toml";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -276,7 +280,7 @@ pub fn save(host: &dyn ServerHost, config: &OverloadConfig) -> Result<(), String
         .map_err(|e| format!("config/{CONFIG_FILE}: {e}"))
 }
 
-/// Outcome of reading `config/config.toml` at server start.
+/// Outcome of reading `config/overload_core/config.toml` at server start.
 #[derive(Debug)]
 pub enum LoadResult {
     Loaded(OverloadConfig),

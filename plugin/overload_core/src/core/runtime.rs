@@ -1,4 +1,4 @@
-//! Core runtime: loads `config/config.toml`, initializes the API, runs the module registry and
+//! Core runtime: loads `config/overload_core/config.toml`, initializes the API, runs the module registry and
 //! owns the internal event bus.
 
 use std::sync::{
@@ -69,7 +69,7 @@ impl OverloadRuntime {
         let logger = self.api.logger();
         let config = match config::load_or_create(host) {
             LoadResult::Loaded(config) => {
-                logger.info(host, "config/config.toml loaded");
+                logger.info(host, "config/overload_core/config.toml loaded");
                 config
             }
             LoadResult::Created {
@@ -79,9 +79,9 @@ impl OverloadRuntime {
                 match write_error {
                     Some(error) => logger.warn(
                         host,
-                        format!("config/config.toml was not found; using defaults (write failed: {error})"),
+                        format!("config/overload_core/config.toml was not found; using defaults (write failed: {error})"),
                     ),
-                    None => logger.info(host, "config/config.toml was not found; default config created"),
+                    None => logger.info(host, "config/overload_core/config.toml was not found; default config created"),
                 }
                 config
             }
