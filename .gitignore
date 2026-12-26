@@ -3,14 +3,16 @@
 /plugin/overload_core/.horizon/
 /plugin/overload_core/**/*.rs.bk
 
-# Local server runtime files
-/test-server/run/
-/test-server/horizon/
-/test-server/game-files/
-/test-server/resources/
-/test-server/logs/
-/test-server/backups/
-/test-server/.prepared/
+# Local test server runtime files. Only the runner files are tracked; resources, the assembled
+# engine, worlds, generated config, SQLite data, caches and logs stay local.
+/test-server/*
+!/test-server/server.toml
+!/test-server/start.bat
+!/test-server/start.sh
+!/test-server/prepare-engine.ps1
+!/test-server/eula.txt
+
+# SQLite / logs anywhere
 *.db
 *.db-wal
 *.db-shm

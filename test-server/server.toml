@@ -1,0 +1,50 @@
+# Horizon server 26.4.1 settings for the local OverloadCore test server.
+# Docs: docs/hosting.md and docs/server.md in the Horizon repository.
+
+[server]
+motd = "OverloadCore test server (Horizon 26.4.1)"
+port = 25565
+bind = "127.0.0.1"            # local only; set "" to accept LAN connections
+max_players = 20
+online_mode = false           # offline mode for local testing (any name can join)
+whitelist = false
+enforce_whitelist = false
+view_distance = 8
+simulation_distance = 8
+
+[world]
+name = "OverloadTest"
+seed = "12345"
+game_mode = "survival"
+difficulty = "easy"
+hardcore = false
+level_type = "minecraft:normal"
+generator_settings = "{}"
+generate_structures = true
+
+[properties]
+# enable-rcon = true
+# "rcon.port" = 25575
+# "rcon.password" = "change-me-to-16-plus-chars"
+
+[engine]
+path = "engine/horizon-engine.exe"   # assembled by prepare-engine.ps1 / start.bat
+resources = "resources"              # prepared game files from horizon-prepare --prepare --output
+restart_on_crash = false
+low_memory = true
+parallel_tick = false
+
+[backups]
+path = "backups"
+every = "0"                  # automatic backups off
+keep = 12
+replaced_keep = 0
+
+[updates]
+keep = 1
+
+[panel]
+bind = ""
+
+[api]
+bind = ""
