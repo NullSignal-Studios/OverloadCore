@@ -12,7 +12,7 @@
 mod password;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{LazyLock, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -52,6 +52,8 @@ struct AuthState {
     attempts: HashMap<u128, LoginAttempts>,
     /// When each unauthenticated player was last sent the prompt.
     last_prompt: HashMap<u128, Instant>,
+    /// Players already disconnected for timing out, until `player_logged_out` arrives.
+    timing_out: HashSet<u128>,
 }
 
 impl Default for AuthState {
@@ -61,6 +63,7 @@ impl Default for AuthState {
             config: AuthConfig::default(),
             attempts: HashMap::new(),
             last_prompt: HashMap::new(),
+            timing_out: HashSet::new(),
         }
     }
 }
@@ -86,6 +89,7 @@ impl OverloadModule for AuthModule {
         state.config = config.auth.clone();
         state.attempts.clear();
         state.last_prompt.clear();
+        state.timing_out.clear();
         Ok(())
     }
 
@@ -94,6 +98,7 @@ impl OverloadModule for AuthModule {
         state.enabled = false;
         state.attempts.clear();
         state.last_prompt.clear();
+        state.timing_out.clear();
     }
 
     fn on_tick(&self, host: &mut dyn ServerHost, api: &OverloadAPI, _config: &crate::core::config::OverloadConfig) {
@@ -157,6 +162,7 @@ pub fn on_player_logged_in(host: &mut dyn ServerHost, api: &OverloadAPI, uuid: u
         .as_deref()
         .and_then(|text| text.trim().parse().ok());
     api.sessions().open(uuid, name, address);
+    state().timing_out.remove(&uuid);
     api.checks()
         .session_opened(address_text.as_deref());
     api.publish(CoreEvent::PlayerJoined {
@@ -224,6 +230,7 @@ pub fn on_player_logged_out(api: &OverloadAPI, uuid: u128, name: &str) {
         let mut state = state();
         state.attempts.remove(&uuid);
         state.last_prompt.remove(&uuid);
+        state.timing_out.remove(&uuid);
     }
     if let Some(session) = closed {
         let address = session.address.map(|ip| ip.to_string());
@@ -308,6 +315,10 @@ pub fn tick(host: &mut dyn ServerHost, api: &OverloadAPI) {
     let now = Instant::now();
     let timeout = Duration::from_secs(timeout_secs);
     for session in api.sessions().timed_out(now, timeout) {
+        if state().timing_out.contains(&session.uuid) {
+            // Already disconnected above; the logout hook closes the session shortly.
+            continue;
+        }
         api.publish(CoreEvent::LoginTimedOut {
             uuid: session.uuid,
             name: session.name.clone(),
@@ -321,8 +332,9 @@ pub fn tick(host: &mut dyn ServerHost, api: &OverloadAPI) {
         );
         match host.player(session.uuid) {
             Some(player) => {
-                let _ = player.disconnect(host, colored(timeout_message.clone(), "red"));
+                state().timing_out.insert(session.uuid);
                 state().last_prompt.remove(&session.uuid);
+                let _ = player.disconnect(host, colored(timeout_message.clone(), "red"));
             }
             None => {
                 // The player is already gone; make sure nothing stays registered.
@@ -334,11 +346,12 @@ pub fn tick(host: &mut dyn ServerHost, api: &OverloadAPI) {
         }
     }
 
+    let timing_out = state().timing_out.clone();
     let pending: Vec<(u128, bool)> = api
         .sessions()
         .all()
         .into_iter()
-        .filter(|session| !session.authenticated)
+        .filter(|session| !session.authenticated && !timing_out.contains(&session.uuid))
         .map(|session| (session.uuid, session.registered))
         .collect();
     if pending.is_empty() {
