@@ -172,7 +172,8 @@ cargo horizon-mod build          # .hmod + native DLL для dedicated-серв�
 ## Локальный тестовый сервер (Horizon Server 26.4.1)
 
 `test-server/` — раннер для `0.0.0.0:25565` (`server.toml`: `bind = ""`, движок слушает IPv6+IPv4 на всех
-интерфейсах), offline-mode, без вайтлиста, мир `OverloadTest`, seed `12345`. В git попадают только
+интерфейсах; `accept_older_clients = true` — принимаются клиенты 1.20.5–26.4 с трансляцией пакетов),
+offline-mode, без вайтлиста, мир `OverloadTest`, seed `12345`. В git попадают только
 `server.toml`, `eula.txt`, `start.bat`, `start.sh`, `prepare-engine.ps1`; ресурсы, движок, конфиг мода,
 база, мир, кеши и логи игнорируются.
 

@@ -7,6 +7,7 @@ port = 25565
 bind = ""                     # listen on every interface (loopback + LAN); use "127.0.0.1" for local only
 max_players = 20
 online_mode = false           # offline mode for local testing (any name can join)
+accept_older_clients = true   # accept clients 1.20.5 through 26.4 (packets translated by Horizon)
 whitelist = false
 enforce_whitelist = false
 view_distance = 8
