@@ -37,6 +37,9 @@
   `overload-protect-writer` сбрасывает батчи (500 мс / 100 строк) одной `BEGIN IMMEDIATE`-транзакцией;
   команды `/co i|lookup|rollback|restore`, права `overload.protect.admin|inspect|lookup|rollback`.
   Контейнеры логируются разницей `container_listing` при open/close (в API нет actor-post-write хука вставки).
+- `src/modules/display/` — Tab (`PlayerRef::tab_list` + `set_list_name`), sidebar (`set_sidebar`, `/sb`
+  с алиасами, `/scoreboard` заменяет vanilla-корень), интерактивный чат (`Text`/`TextClick`/`TextHover`,
+  broadcast + отмена `server_chat` ради точного формата), плейсхолдеры и `/tab|display reload`.
 - `test-server/` — локальный раннер Horizon Server 26.4.1 (`bind = ""`, порт 25565 для loopback и LAN).
 - Horizon сам добавляет `[mod_id] ` к `console_log`; `Logger` не должен добавлять префикс повторно.
 

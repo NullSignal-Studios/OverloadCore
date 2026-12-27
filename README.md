@@ -1,10 +1,11 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и семь модулей: `auth` (регистрация/вход), `perms` (группы и права),
+Ядро с реестром модулей и восемь модулей: `auth` (регистрация/вход), `perms` (группы и права),
 `economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
-`protect` (асинхронный блок-лог, поиск, откат и восстановление), `antibot` (лимиты подключений) и
-`antigrief` (антиспам чата, команд, пакетов и кликов).
+`protect` (асинхронный блок-лог, поиск, откат и восстановление), `display` (Tab, sidebar и
+интерактивный чат), `antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и
+кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -25,7 +26,8 @@
 - Реестр модулей (`OverloadModule`: `name`, `on_enable`, `on_disable`, `on_tick`), внутренняя шина
   событий (`EventBus`, `CoreEvent`) и SQLite-аудитор (`audit_log`) при `log_events = true`.
 - `OverloadAPI` — фасад для модулей: сессии игроков и статус авторизации (`SessionRegistry`),
-  проверки антибота/антиспама (`ProtectionChecks`), права (`has_permission`, `get_prefix`),
+  проверки антибота/антиспама (`ProtectionChecks`), права (`has_permission`, `get_prefix`,
+  `get_primary_group`),
   экономика (`get_balance`, `deposit`, `withdraw`, `transfer`, `set_balance`, `top_balances`),
   логгер, SQLite-хранилище.
 - Хранилище: `<инстанс>/horizon-mod-data/overload_core/overload_core.db` (SQLite, WAL; таблицы
@@ -143,6 +145,40 @@
 - Перед `lookup`/`rollback`/`restore` очередь принудительно сбрасывается, чтобы только что сделанные
   изменения были видны; записи от самого отката приходят с причиной `Mod` и в лог не попадают.
 
+### `display` — Tab-лист, sidebar и интерактивный чат
+- **Tab:** `PlayerRef::tab_list(header, footer)` (заголовок и подвал из `tab_header`/`tab_footer`,
+  многострочные, с `&`-кодами и hex `&#RRGGBB`). Имя игрока в списке задаётся
+  `PlayerRef::set_list_name`: при заданном `OverloadAPI::get_prefix` показывается
+  `tab_player_format` (`%prefix% %player%`), без префикса остаётся обычный ник. В API также есть
+  хук `player_tab_list_name_format`, но прямое имя списка надёжнее обновляется при reload.
+- **Sidebar:** `PlayerRef::set_sidebar(Some(Sidebar))` — заголовок `sidebar_title` и до 15 строк
+  `sidebar_lines` (без справа чисел, `SidebarLine.value = None`), только для конкретного клиента.
+  `/sb` (алиасы `/sidebar`, `/scoreboard`; корень vanilla `/scoreboard` заменяется через
+  `replace_vanilla_commands`) включает/выключает панель игрока (состояние в памяти);
+  `/scoreboard` больше не запускает ванильную команду scoreboard.
+- **Интерактивный чат:** при `chat_enabled` публичное сообщение форматируется по `chat_format`
+  (`%prefix% &f%player%&8: &f%message%`). Ник кликабелен: `click = SuggestCommand("/msg <ник> ")`,
+  hover показывает группу, баланс и подсказку «Написать в ЛС». В тексте сообщения работают
+  `[pos]`/`[coords]` (координаты и мир, click — копировать координаты, hover — мир и координаты),
+  `[bal]` (баланс из `OverloadAPI::get_balance`) и `[item]` (предмет в основной руке, количество и
+  hover `TextHover::Item`). Поддерживаются `&0`–`&f`, `&k`–`&o`, `&r` и `&#RRGGBB`.
+  Ванильная обёртка `<ник> ` отменяется: готовая строка отправляется через
+  `host.messages().broadcast` всем игрокам и в лог сервера, а `server_chat` отменяется.
+- **Плейсхолдеры:** общий резолвер для Tab, sidebar и чата: `%player%`, `%prefix%`, `%group%`,
+  `%balance%`, `%online%`, `%tps%`, `%ping%`, `%world%`, `%x%`, `%y%`, `%z%` (TPS — из
+  `host.tick_stats()`, пинг — `PlayerRef::latency`, группа — `get_primary_group`).
+- **Производительность:** Tab и sidebar обновляются раз в `update_interval_ms` (по умолчанию
+  1000 мс; новый игрок получает их сразу), а не каждый тик; плейсхолдеры берут кэши `OverloadAPI`,
+  SQLite на каждый тик не опрашивается. Неизменившееся имя в Tab не пересылается.
+- **Команды:** `/tab reload` и `/display reload` (право `overload.display.admin`, консоль разрешена)
+  перечитывают `config/overload_core/config.toml` и сразу применяют новые шаблоны, интервал и
+  выключатели без рестарта; при ошибке разбора прежние шаблоны сохраняются.
+- **Ограничения API 26.4.1:** локализованное серверное имя предмета не отдаётся отдельным
+  методом — берётся `display_name_plain`, затем `host.translate("block.<ns>.<path>")` /
+  `"item.<ns>.<path>"`, иначе аккуратное имя из id; `TextHover::Item` показывает предмет и
+  количество без полного component patch (`components = None`). Hover/click и hex-цвета
+  поддерживаются `TextStyle`/`TextClick`/`TextHover` нативно.
+
 ### `antibot` — защита от ботов и флуда подключениями
 - Лимит принятых подключений с IP: 20 за 60 с; превышение — временная блокировка IP на 600 с.
 - Лимит одновременных сессий с одного IP: 3 (отказ на `player_login_start` с причиной).
@@ -195,6 +231,7 @@ OverloadCore/
 │           ├── economy/mod.rs   счета, атомарные операции, команды /bal /pay /eco /baltop
 │           ├── essentials/mod.rs спавн, дома, варпы, tpa, /msg и префиксы чата
 │           ├── protect/mod.rs    асинхронный блок-лог, /co i|lookup|rollback|restore
+│           ├── display/mod.rs    Tab, sidebar, интерактивный чат, /sb и /display reload
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
 └── test-server/
@@ -258,6 +295,32 @@ retention_days = 14              # чистка старых записей пр
 batch_interval_ms = 500          # интервал сброса батча (также при 100 записях)
 default_radius = 10              # радиус /co lookup|rollback|restore по умолчанию
 max_radius = 50                  # максимальный радиус
+
+[display]
+enabled = true
+update_interval_ms = 1000        # обновление Tab и sidebar (не каждый тик)
+tab_enabled = true
+tab_header = [
+  "&6&lOVERLOAD",
+  "&7Онлайн: &f%online% &8| &7TPS: &a%tps%",
+]
+tab_footer = [
+  "&7Баланс: &e%balance% &8| &7Пинг: &a%ping%ms",
+]
+tab_player_format = "%prefix% %player%"   # при пустом префиксе остаётся обычный ник
+sidebar_enabled = true
+sidebar_title = "&6&lOVERLOAD"
+sidebar_lines = [
+  "&7Игрок: &f%player%",
+  "&7Группа: %prefix% &f%group%",
+  "&7Баланс: &e%balance%",
+  "&7Онлайн: &f%online%",
+  "&7Мир: &f%world%",
+  "&7Координаты: &f%x%, %y%, %z%",
+  "&8overload.server",
+]
+chat_enabled = true
+chat_format = "%prefix% &f%player%&8: &f%message%"
 ```
 
 ## Сборка
@@ -448,7 +511,15 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   (доски стали воздухом, два сломанных блока вернулись);
   `/co restore` для обоих игроков вернул мир к состоянию до отката и сбросил `rolled_back = 0`;
   `NoPerms` получил отказ на `/co i` и `/co rollback` (`overload.protect.inspect` / `.rollback`);
-  перемещение стакана камня в сундук и обратно записалось как `container_add` и `container_take`.
+  перемещение стакана камня в сундук и обратно записалось как `container_add` и `container_take`;
+- `display`: в клиенте видны Tab-плашка (`OVERLOAD`, `Онлайн: 2 | TPS: 20.0`,
+  `Баланс: 100.00 | Пинг: 0ms`) и имена `[VIP] NoPerms` / `PosTester`; sidebar показывает игрока,
+  группу с префиксом `[VIP]`, баланс, онлайн, мир и координаты; `/sb` выключает и включает панель,
+  алиасы `/sidebar` и `/scoreboard` работают; чат от `NoPerms` отображается как
+  `[VIP] NoPerms: click (92, 143, -41, overworld) 0.00 Diamond x3 RED BOLD` (с цветами и
+  bold-кодами); `/tab reload` без рестарта применил новые заголовки `RELOADED TAB`,
+  `RELOADED` и строки sidebar, а `NoPerms` на `/display reload` получил отказ
+  (`overload.display.admin`).
 
 ## Git и GitHub
 

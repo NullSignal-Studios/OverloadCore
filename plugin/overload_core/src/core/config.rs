@@ -23,6 +23,7 @@ pub struct OverloadConfig {
     pub perms: PermsConfig,
     pub essentials: EssentialsConfig,
     pub protect: ProtectConfig,
+    pub display: DisplayConfig,
 }
 
 impl Default for OverloadConfig {
@@ -35,6 +36,60 @@ impl Default for OverloadConfig {
             perms: PermsConfig::default(),
             essentials: EssentialsConfig::default(),
             protect: ProtectConfig::default(),
+            display: DisplayConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DisplayConfig {
+    /// Master switch for Tab, sidebar and interactive chat formatting.
+    pub enabled: bool,
+    /// Placeholder refresh interval for Tab and sidebar, in milliseconds.
+    pub update_interval_ms: u64,
+    /// Show the configured Tab header/footer and player list names.
+    pub tab_enabled: bool,
+    pub tab_header: Vec<String>,
+    pub tab_footer: Vec<String>,
+    /// Tab list display name template; `%prefix% %player%` when the player has a prefix.
+    pub tab_player_format: String,
+    /// Show the per-player sidebar scoreboard.
+    pub sidebar_enabled: bool,
+    pub sidebar_title: String,
+    pub sidebar_lines: Vec<String>,
+    /// Format public chat with prefixes, clickable names and message placeholders.
+    pub chat_enabled: bool,
+    pub chat_format: String,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            update_interval_ms: 1000,
+            tab_enabled: true,
+            tab_header: vec![
+                "&6&lOVERLOAD".into(),
+                "&7Онлайн: &f%online% &8| &7TPS: &a%tps%".into(),
+            ],
+            tab_footer: vec![
+                "&7Баланс: &e%balance% &8| &7Пинг: &a%ping%ms".into(),
+            ],
+            tab_player_format: "%prefix% %player%".into(),
+            sidebar_enabled: true,
+            sidebar_title: "&6&lOVERLOAD".into(),
+            sidebar_lines: vec![
+                "&7Игрок: &f%player%".into(),
+                "&7Группа: %prefix% &f%group%".into(),
+                "&7Баланс: &e%balance%".into(),
+                "&7Онлайн: &f%online%".into(),
+                "&7Мир: &f%world%".into(),
+                "&7Координаты: &f%x%, %y%, %z%".into(),
+                "&8overload.server".into(),
+            ],
+            chat_enabled: true,
+            chat_format: "%prefix% &f%player%&8: &f%message%".into(),
         }
     }
 }

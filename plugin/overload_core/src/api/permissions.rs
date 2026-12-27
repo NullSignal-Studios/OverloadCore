@@ -14,6 +14,7 @@ use crate::api::{Database, PermGroup};
 struct PermissionCache {
     nodes: HashMap<(u128, String), bool>,
     prefixes: HashMap<u128, Option<String>>,
+    primary_groups: HashMap<u128, Option<String>>,
     bootstrap_admins: Vec<String>,
 }
 
@@ -39,6 +40,7 @@ impl PermissionService {
             .collect();
         cache.nodes.clear();
         cache.prefixes.clear();
+        cache.primary_groups.clear();
     }
 
     /// Clears cached decisions after a permission mutation.
@@ -46,6 +48,7 @@ impl PermissionService {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.nodes.clear();
         cache.prefixes.clear();
+        cache.primary_groups.clear();
     }
 
     pub fn is_bootstrap_admin(&self, name: &str) -> bool {
@@ -92,6 +95,23 @@ impl PermissionService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .prefixes
+            .insert(player, value);
+    }
+
+    pub(crate) fn cached_primary_group(&self, player: u128) -> Option<Option<String>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .primary_groups
+            .get(&player)
+            .cloned()
+    }
+
+    pub(crate) fn store_primary_group(&self, player: u128, value: Option<String>) {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .primary_groups
             .insert(player, value);
     }
 }
@@ -215,4 +235,26 @@ pub(crate) fn evaluate_prefix(db: &Database, uuid: u128) -> Option<String> {
         }
     }
     best.map(|(_, _, prefix)| prefix)
+}
+
+/// Returns the highest-weight effective group's name (the implicit `default` group is always
+/// present, so this is `Some` whenever the database is readable).
+pub(crate) fn evaluate_primary_group(db: &Database, uuid: u128) -> Option<String> {
+    let mut best: Option<(i64, i64, String)> = None;
+    for group in effective_groups(db, uuid) {
+        let name = group.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            Some((weight, id, _)) => {
+                group.weight > *weight || (group.weight == *weight && group.id < *id)
+            }
+        };
+        if better {
+            best = Some((group.weight, group.id, name.to_owned()));
+        }
+    }
+    best.map(|(_, _, name)| name)
 }

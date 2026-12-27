@@ -208,6 +208,20 @@ impl OverloadAPI {
         value
     }
 
+    /// Name of the player's highest-weight effective group (for example `default`, `vip`, `admin`).
+    pub fn get_primary_group(&self, player: u128) -> Option<String> {
+        if let Some(cached) = self.permissions.cached_primary_group(player) {
+            return cached;
+        }
+        let value = self
+            .storage()
+            .ok()
+            .and_then(|db| permissions::evaluate_primary_group(&db, player));
+        self.permissions
+            .store_primary_group(player, value.clone());
+        value
+    }
+
     /// Balance in integer cents (0 when the account has never been opened).
     pub fn get_balance(&self, player: u128) -> i64 {
         self.storage()
