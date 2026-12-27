@@ -21,6 +21,7 @@ pub struct OverloadConfig {
     pub antibot: AntiBotConfig,
     pub antigrief: AntiGriefConfig,
     pub perms: PermsConfig,
+    pub essentials: EssentialsConfig,
 }
 
 impl Default for OverloadConfig {
@@ -31,6 +32,28 @@ impl Default for OverloadConfig {
             antibot: AntiBotConfig::default(),
             antigrief: AntiGriefConfig::default(),
             perms: PermsConfig::default(),
+            essentials: EssentialsConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EssentialsConfig {
+    /// Maximum homes per player unless the player has `overload.essentials.homes.unlimited`.
+    pub max_homes: usize,
+    /// How long a `/tpa` request stays active, in seconds.
+    pub tpa_timeout_secs: u64,
+    /// Cooldown between teleports, in seconds (`overload.essentials.cooldown.bypass` skips it).
+    pub teleport_cooldown_secs: u64,
+}
+
+impl Default for EssentialsConfig {
+    fn default() -> Self {
+        Self {
+            max_homes: 3,
+            tpa_timeout_secs: 60,
+            teleport_cooldown_secs: 5,
         }
     }
 }

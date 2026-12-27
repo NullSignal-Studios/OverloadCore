@@ -16,7 +16,7 @@ use mod_api::{
     ItemTossEvent, LeftClickBlockEvent, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
     PlayerLeavingEvent, PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
     PlayerMoveEvent, PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
-    RightClickBlockEvent,
+    ReplaceVanillaCommandsEvent, RightClickBlockEvent,
     RightClickItemEvent, RunModCommandEvent, ServerChatEvent, ServerHost, ServerStartedEvent,
     ServerStoppingEvent, ServerTickEvent, ServerTickPhase, ServerboundPacketEvent,
     UseItemOnBlockEvent,
@@ -40,6 +40,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::auth::AUTH,
             &crate::modules::perms::PERMS,
             &crate::modules::economy::ECONOMY,
+            &crate::modules::essentials::ESSENTIALS,
             &crate::modules::antibot::ANTIBOT,
             &crate::modules::antigrief::ANTIGRIEF,
         ];
@@ -120,6 +121,7 @@ impl Hooks for OverloadCore {
     }
 
     fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        crate::modules::essentials::on_player_logout(event.player);
         if let Some(rt) = runtime() {
             crate::modules::auth::on_player_logged_out(rt.api(), event.player, event.name);
         }
@@ -143,7 +145,12 @@ impl Hooks for OverloadCore {
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
-        crate::modules::antigrief::on_chat(rt.api(), event)
+        let flow = crate::modules::antigrief::on_chat(rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::essentials::on_chat(rt.api(), event);
+        Flow::Continue
     }
 
     fn player_command(&self, _host: &mut dyn ServerHost, event: &mut PlayerCommandEvent<'_>) -> Flow {
@@ -181,6 +188,19 @@ impl Hooks for OverloadCore {
         crate::modules::auth::register_commands(event);
         crate::modules::perms::register_commands(event);
         crate::modules::economy::register_commands(event);
+        crate::modules::essentials::register_commands(event);
+    }
+
+    fn replace_vanilla_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut ReplaceVanillaCommandsEvent<'_>,
+    ) {
+        // Private messages: take over vanilla /msg and its aliases so the permission node and
+        // the custom delivery format apply.
+        event.roots.push("msg".into());
+        event.roots.push("w".into());
+        event.roots.push("tell".into());
     }
 
     fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
@@ -195,7 +215,11 @@ impl Hooks for OverloadCore {
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
-        crate::modules::economy::run_mod_command(host, rt.api(), event)
+        let flow = crate::modules::economy::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::essentials::run_mod_command(host, rt.api(), event)
     }
 
     // --- interactions -----------------------------------------------------------------------

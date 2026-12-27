@@ -112,6 +112,21 @@ pub struct EcoTopEntry {
     pub name: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HomeEntry {
+    pub name: String,
+    pub position: LastPosition,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WarpEntry {
+    pub name: String,
+    pub position: LastPosition,
+    pub created_by: Option<String>,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EconomyError {
     InvalidAmount,
@@ -224,7 +239,40 @@ impl Database {
                  amount_cents INTEGER NOT NULL,
                  reason       TEXT NOT NULL DEFAULT ''
              );
-             CREATE INDEX IF NOT EXISTS idx_eco_transactions_time ON eco_transactions(time);",
+             CREATE INDEX IF NOT EXISTS idx_eco_transactions_time ON eco_transactions(time);
+             CREATE TABLE IF NOT EXISTS essentials_spawn (
+                 id         INTEGER PRIMARY KEY CHECK (id = 1),
+                 dimension  TEXT NOT NULL,
+                 x          REAL NOT NULL,
+                 y          REAL NOT NULL,
+                 z          REAL NOT NULL,
+                 yaw        REAL NOT NULL,
+                 pitch      REAL NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS essentials_homes (
+                 uuid       TEXT NOT NULL,
+                 name       TEXT NOT NULL COLLATE NOCASE,
+                 dimension  TEXT NOT NULL,
+                 x          REAL NOT NULL,
+                 y          REAL NOT NULL,
+                 z          REAL NOT NULL,
+                 yaw        REAL NOT NULL,
+                 pitch      REAL NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 PRIMARY KEY (uuid, name)
+             );
+             CREATE TABLE IF NOT EXISTS essentials_warps (
+                 name       TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
+                 dimension  TEXT NOT NULL,
+                 x          REAL NOT NULL,
+                 y          REAL NOT NULL,
+                 z          REAL NOT NULL,
+                 yaw        REAL NOT NULL,
+                 pitch      REAL NOT NULL,
+                 created_by TEXT,
+                 created_at INTEGER NOT NULL
+             );",
         )
         .map_err(|e| db_error("migrate", e))?;
         Ok(Self {
@@ -466,12 +514,35 @@ impl Database {
                 row.get(0)
             })
             .map_err(|e| db_error("read admin group", e))?;
+        // Replace the early wildcard default with explicit player commands so essentials
+        // administration nodes (setspawn, warp.admin, cooldown.bypass) stay admin-only.
         tx.execute(
-            "INSERT OR IGNORE INTO perm_nodes (subject_type, subject_id, node, allowed)
-             VALUES ('group', ?1, 'overload.essentials.*', 1)",
+            "DELETE FROM perm_nodes
+             WHERE subject_type = 'group' AND subject_id = ?1 AND node = 'overload.essentials.*'",
             params![default_id.to_string()],
         )
-        .map_err(|e| db_error("seed default node", e))?;
+        .map_err(|e| db_error("migrate default nodes", e))?;
+        const DEFAULT_NODES: &[&str] = &[
+            "overload.essentials.spawn",
+            "overload.essentials.home",
+            "overload.essentials.sethome",
+            "overload.essentials.delhome",
+            "overload.essentials.homes",
+            "overload.essentials.warp",
+            "overload.essentials.warps",
+            "overload.essentials.tpa",
+            "overload.essentials.tpaccept",
+            "overload.essentials.tpdeny",
+            "overload.essentials.msg",
+        ];
+        for node in DEFAULT_NODES {
+            tx.execute(
+                "INSERT OR IGNORE INTO perm_nodes (subject_type, subject_id, node, allowed)
+                 VALUES ('group', ?1, ?2, 1)",
+                params![default_id.to_string(), *node],
+            )
+            .map_err(|e| db_error("seed default node", e))?;
+        }
         tx.execute(
             "INSERT OR IGNORE INTO perm_nodes (subject_type, subject_id, node, allowed)
              VALUES ('group', ?1, '*', 1)",
@@ -905,6 +976,285 @@ impl Database {
             }
         }
         Ok(entries)
+    }
+
+    fn validate_position(position: &LastPosition) -> Result<(), StorageError> {
+        if position.is_finite() && !position.dimension.trim().is_empty() {
+            Ok(())
+        } else {
+            Err(StorageError::new("invalid position"))
+        }
+    }
+
+    pub fn essentials_save_spawn(&self, position: &LastPosition) -> Result<(), StorageError> {
+        Self::validate_position(position)?;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO essentials_spawn (id, dimension, x, y, z, yaw, pitch, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                 dimension = excluded.dimension,
+                 x = excluded.x,
+                 y = excluded.y,
+                 z = excluded.z,
+                 yaw = excluded.yaw,
+                 pitch = excluded.pitch,
+                 updated_at = excluded.updated_at",
+            params![
+                position.dimension,
+                position.x,
+                position.y,
+                position.z,
+                f64::from(position.yaw),
+                f64::from(position.pitch),
+                unix_now(),
+            ],
+        )
+        .map_err(|e| db_error("save spawn", e))?;
+        Ok(())
+    }
+
+    pub fn essentials_spawn(&self) -> Result<Option<LastPosition>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT dimension, x, y, z, yaw, pitch FROM essentials_spawn WHERE id = 1",
+            [],
+            |row| {
+                Ok(LastPosition {
+                    dimension: row.get(0)?,
+                    x: row.get(1)?,
+                    y: row.get(2)?,
+                    z: row.get(3)?,
+                    yaw: row.get::<_, f64>(4)? as f32,
+                    pitch: row.get::<_, f64>(5)? as f32,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| db_error("read spawn", e))
+    }
+
+    fn clean_home_name(name: &str) -> Result<String, StorageError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StorageError::new("home name is empty"));
+        }
+        Ok(name.to_owned())
+    }
+
+    pub fn essentials_save_home(
+        &self,
+        uuid: u128,
+        name: &str,
+        position: &LastPosition,
+    ) -> Result<(), StorageError> {
+        Self::validate_position(position)?;
+        let name = Self::clean_home_name(name)?;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO essentials_homes
+                 (uuid, name, dimension, x, y, z, yaw, pitch, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(uuid, name) DO UPDATE SET
+                 dimension = excluded.dimension,
+                 x = excluded.x,
+                 y = excluded.y,
+                 z = excluded.z,
+                 yaw = excluded.yaw,
+                 pitch = excluded.pitch",
+            params![
+                uuid_key(uuid),
+                name,
+                position.dimension,
+                position.x,
+                position.y,
+                position.z,
+                f64::from(position.yaw),
+                f64::from(position.pitch),
+                unix_now(),
+            ],
+        )
+        .map_err(|e| db_error("save home", e))?;
+        Ok(())
+    }
+
+    pub fn essentials_home(
+        &self,
+        uuid: u128,
+        name: &str,
+    ) -> Result<Option<LastPosition>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT dimension, x, y, z, yaw, pitch
+             FROM essentials_homes WHERE uuid = ?1 AND name = ?2",
+            params![uuid_key(uuid), name.trim()],
+            |row| {
+                Ok(LastPosition {
+                    dimension: row.get(0)?,
+                    x: row.get(1)?,
+                    y: row.get(2)?,
+                    z: row.get(3)?,
+                    yaw: row.get::<_, f64>(4)? as f32,
+                    pitch: row.get::<_, f64>(5)? as f32,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| db_error("read home", e))
+    }
+
+    pub fn essentials_delete_home(&self, uuid: u128, name: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "DELETE FROM essentials_homes WHERE uuid = ?1 AND name = ?2",
+                params![uuid_key(uuid), name.trim()],
+            )
+            .map_err(|e| db_error("delete home", e))?;
+        Ok(changed > 0)
+    }
+
+    pub fn essentials_homes(&self, uuid: u128) -> Result<Vec<HomeEntry>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, dimension, x, y, z, yaw, pitch, created_at
+                 FROM essentials_homes WHERE uuid = ?1 ORDER BY name COLLATE NOCASE",
+            )
+            .map_err(|e| db_error("prepare homes", e))?;
+        let rows = stmt
+            .query_map(params![uuid_key(uuid)], |row| {
+                Ok(HomeEntry {
+                    name: row.get(0)?,
+                    position: LastPosition {
+                        dimension: row.get(1)?,
+                        x: row.get(2)?,
+                        y: row.get(3)?,
+                        z: row.get(4)?,
+                        yaw: row.get::<_, f64>(5)? as f32,
+                        pitch: row.get::<_, f64>(6)? as f32,
+                    },
+                    created_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| db_error("query homes", e))?;
+        let mut homes = Vec::new();
+        for row in rows {
+            homes.push(row.map_err(|e| db_error("read home row", e))?);
+        }
+        Ok(homes)
+    }
+
+    pub fn essentials_home_count(&self, uuid: u128) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM essentials_homes WHERE uuid = ?1",
+            params![uuid_key(uuid)],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count.max(0) as usize)
+        .map_err(|e| db_error("count homes", e))
+    }
+
+    pub fn essentials_set_warp(
+        &self,
+        name: &str,
+        position: &LastPosition,
+        created_by: &str,
+    ) -> Result<(), StorageError> {
+        Self::validate_position(position)?;
+        let name = Self::clean_home_name(name)?;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO essentials_warps
+                 (name, dimension, x, y, z, yaw, pitch, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(name) DO UPDATE SET
+                 dimension = excluded.dimension,
+                 x = excluded.x,
+                 y = excluded.y,
+                 z = excluded.z,
+                 yaw = excluded.yaw,
+                 pitch = excluded.pitch,
+                 created_by = excluded.created_by,
+                 created_at = excluded.created_at",
+            params![
+                name,
+                position.dimension,
+                position.x,
+                position.y,
+                position.z,
+                f64::from(position.yaw),
+                f64::from(position.pitch),
+                created_by,
+                unix_now(),
+            ],
+        )
+        .map_err(|e| db_error("set warp", e))?;
+        Ok(())
+    }
+
+    pub fn essentials_warp(&self, name: &str) -> Result<Option<LastPosition>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT dimension, x, y, z, yaw, pitch FROM essentials_warps WHERE name = ?1",
+            params![name.trim()],
+            |row| {
+                Ok(LastPosition {
+                    dimension: row.get(0)?,
+                    x: row.get(1)?,
+                    y: row.get(2)?,
+                    z: row.get(3)?,
+                    yaw: row.get::<_, f64>(4)? as f32,
+                    pitch: row.get::<_, f64>(5)? as f32,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| db_error("read warp", e))
+    }
+
+    pub fn essentials_delete_warp(&self, name: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "DELETE FROM essentials_warps WHERE name = ?1",
+                params![name.trim()],
+            )
+            .map_err(|e| db_error("delete warp", e))?;
+        Ok(changed > 0)
+    }
+
+    pub fn essentials_warps(&self) -> Result<Vec<WarpEntry>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, dimension, x, y, z, yaw, pitch, created_by, created_at
+                 FROM essentials_warps ORDER BY name COLLATE NOCASE",
+            )
+            .map_err(|e| db_error("prepare warps", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(WarpEntry {
+                    name: row.get(0)?,
+                    position: LastPosition {
+                        dimension: row.get(1)?,
+                        x: row.get(2)?,
+                        y: row.get(3)?,
+                        z: row.get(4)?,
+                        yaw: row.get::<_, f64>(5)? as f32,
+                        pitch: row.get::<_, f64>(6)? as f32,
+                    },
+                    created_by: row.get(7)?,
+                    created_at: row.get(8)?,
+                })
+            })
+            .map_err(|e| db_error("query warps", e))?;
+        let mut warps = Vec::new();
+        for row in rows {
+            warps.push(row.map_err(|e| db_error("read warp row", e))?);
+        }
+        Ok(warps)
     }
 
     pub fn audit(

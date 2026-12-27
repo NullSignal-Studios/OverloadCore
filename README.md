@@ -1,9 +1,9 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и пять модулей: `auth` (регистрация/вход), `perms` (группы и права),
-`economy` (целые центы и атомарные переводы), `antibot` (лимиты подключений) и `antigrief`
-(антиспам чата, команд, пакетов и кликов).
+Ядро с реестром модулей и шесть модулей: `auth` (регистрация/вход), `perms` (группы и права),
+`economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
+`antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -29,7 +29,8 @@
   логгер, SQLite-хранилище.
 - Хранилище: `<инстанс>/horizon-mod-data/overload_core/overload_core.db` (SQLite, WAL; таблицы
   `auth_users`, `player_last_pos`, `perm_groups`, `perm_nodes`, `perm_user_groups`, `eco_accounts`,
-  `eco_transactions`, `audit_log`, `meta`). Пароли хранятся только как Argon2id-хеши.
+  `eco_transactions`, `essentials_spawn`, `essentials_homes`, `essentials_warps`, `audit_log`, `meta`).
+  Пароли хранятся только как Argon2id-хеши.
 
 ### `auth` — авторизация
 - Команды: `/register <пароль> <пароль>` (алиас `/reg`), `/login <пароль>` (алиас `/l`),
@@ -55,8 +56,10 @@
   `allowed=false`), наследование `inherit_from` (имена групп через запятую) и веса групп.
   Пользовательские ноды приоритетнее групповых; при равном приоритете запрет побеждает.
 - Кэш в памяти (`PermissionService`) по `(uuid, node)` и префиксам; сбрасывается после каждой мутации.
-- При старте создаются группы `default` (weight 0, нода `overload.essentials.*`) и `admin`
-  (weight 1000, нода `*`).
+- При старте создаются группы `default` (weight 0; базовые пользовательские ноды essentials:
+  `spawn`, `sethome`, `home`, `delhome`, `homes`, `warp`, `warps`, `tpa`, `tpaccept`, `tpdeny`, `msg`)
+  и `admin` (weight 1000, нода `*`). Административные ноды (`setspawn`, `warp.admin`,
+  `homes.unlimited`, `cooldown.bypass`) в `default` не входят.
 - Команды (требуют `overload.perm.admin`; консоль сервера разрешена всегда):
   - `/perm group create <name> [weight]`
   - `/perm group <name> setperm <node> [true|false]` — нода берётся как `text`, поэтому `*` и
@@ -85,6 +88,29 @@
   двумя знаками после запятой отклоняются.
 - API: `get_balance(player) -> i64`, `deposit/withdraw(player, amount_cents, reason) -> Result<i64, EconomyError>`,
   `transfer(from, to, amount_cents, reason) -> Result<(), EconomyError>`, `set_balance`, `top_balances`.
+
+### `essentials` — спавн, дома, варпы, tpa, ЛС и префиксы
+- **Спавн:** таблица `essentials_spawn` (`id`, `dimension`, `x`, `y`, `z`, `yaw`, `pitch`, `updated_at`).
+  `/setspawn` сохраняет текущую позицию и обзор (право `overload.essentials.setspawn`, только игрок);
+  `/spawn` телепортирует на сохранённый спавн (`overload.essentials.spawn`).
+- **Дома:** таблица `essentials_homes` (`uuid`, `name`, `dimension`, `x`, `y`, `z`, `yaw`, `pitch`,
+  `created_at`, уникальный ключ `(uuid, name)`). Команды `/sethome [name]`, `/home [name]`,
+  `/delhome <name>`, `/homes` (имя по умолчанию `home`). Права: `overload.essentials.sethome`,
+  `.home`, `.delhome`, `.homes`. Лимит `[essentials] max_homes = 3`; обход —
+  `overload.essentials.homes.unlimited`.
+- **Варпы:** таблица `essentials_warps` (`name`, `dimension`, `x`, `y`, `z`, `yaw`, `pitch`,
+  `created_by`, `created_at`). Команды `/setwarp <name>`, `/delwarp <name>`, `/warp <name>`, `/warps`.
+  Игрокам нужны `overload.essentials.warp` (телепорт) и `overload.essentials.warps` (список);
+  создание/удаление — `overload.essentials.warp.admin` (консоль может удалять варпы).
+- **Телепорт к игроку:** `/tpa <player>`, `/tpaccept`, `/tpdeny`; активные запросы хранятся в памяти
+  с таймаутом `[essentials] tpa_timeout_secs = 60`. Оба игрока должны быть онлайн и авторизованы.
+  Права: `overload.essentials.tpa`, `.tpaccept`, `.tpdeny`.
+- **Личные сообщения и префиксы:** `/msg <player> <text>` (корни `/w`, `/tell` заменяют vanilla-команды
+  через `replace_vanilla_commands`), право `overload.essentials.msg`. В публичном чате префикс из
+  `OverloadAPI::get_prefix(player)` добавляется перед текстом сообщения (например,
+  `<NoPerms> [VIP] hello`).
+- **Кулдаун телепортов:** `[essentials] teleport_cooldown_secs = 5` для `/spawn`, `/home`, `/warp` и
+  принятого `/tpaccept`; обход — `overload.essentials.cooldown.bypass`.
 
 ### `antibot` — защита от ботов и флуда подключениями
 - Лимит принятых подключений с IP: 20 за 60 с; превышение — временная блокировка IP на 600 с.
@@ -136,6 +162,7 @@ OverloadCore/
 │           ├── auth/            mod.rs, password.rs (Argon2id)
 │           ├── perms/mod.rs     группы, права, команды /perm
 │           ├── economy/mod.rs   счета, атомарные операции, команды /bal /pay /eco /baltop
+│           ├── essentials/mod.rs спавн, дома, варпы, tpa, /msg и префиксы чата
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
 └── test-server/
@@ -187,6 +214,11 @@ enabled = true
 
 [perms]
 bootstrap_admins = []            # ники, проходящие все проверки (первый админ)
+
+[essentials]
+max_homes = 3                    # лимит домов (обход: overload.essentials.homes.unlimited)
+tpa_timeout_secs = 60            # время жизни запроса /tpa
+teleport_cooldown_secs = 5       # кулдаун телепортов (обход: overload.essentials.cooldown.bypass)
 ```
 
 ## Сборка
@@ -359,7 +391,14 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   отрицательной сумме, `/baltop`; в `eco_accounts` целые центы (`11075`, `10000`), в `eco_transactions`
   записаны `deposit`/`transfer`/`set`;
 - защита команд: обычный игрок `NoPerms` получил отказ на `/perm` и `/eco` (`overload.perm.admin`,
-  `overload.economy.admin`), но смог посмотреть `/bal`.
+  `overload.economy.admin`), но смог посмотреть `/bal`;
+- `essentials`: `/setspawn` → уход на 7.7 блока → `/spawn` вернул ровно в `(88.0, 138.0, -44.0)` с тем
+  же обзором; `/sethome base` → `/home base` → `/homes`; `/setwarp market` → `/warp market` → `/warps`;
+  `/tpa NoPerms` → `/tpaccept` телепортировал `PosTester` к `NoPerms`; `/msg` доставил ЛС в обе стороны;
+  `NoPerms` (группа `vip`, префикс `[VIP]`) в чате отображается как `<NoPerms> [VIP] hello vip`;
+  `/setwarp hacked` от `NoPerms` отклонён (`overload.essentials.warp.admin`), 4-й дом упёрся в
+  `max_homes = 3`, повторный `/spawn` без права обхода получил кулдаун, а админ с `*` телепортировался
+  повторно без задержки.
 
 ## Git и GitHub
 

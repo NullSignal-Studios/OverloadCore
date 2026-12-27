@@ -28,6 +28,11 @@
   IP/CIDR (по умолчанию loopback и приватные сети LAN).
 - `src/modules/antigrief/` — rate-limit чата/команд, защита от спама пакетами и кликами (один физический
   клик схлопывается дебаунсом 50 мс, отказы пишутся в аудит не чаще раза в секунду).
+- `src/modules/perms/` — группы/ноды/wildcard/negative, кэш в `api/permissions.rs`; дефолтные группы
+  `default` (базовые пользовательские ноды essentials) и `admin` (`*`); `bootstrap_admins` в конфиге.
+- `src/modules/economy/` — целые центы, `BEGIN IMMEDIATE`-транзакции, команды `/bal /pay /eco /baltop`.
+- `src/modules/essentials/` — спавн, дома, варпы, `/tpa`/`/tpaccept`/`/tpdeny`, `/msg` (корни `msg`/`w`/`tell`
+  заменяют vanilla через `replace_vanilla_commands`) и префиксы чата из `get_prefix`.
 - `test-server/` — локальный раннер Horizon Server 26.4.1 (`bind = ""`, порт 25565 для loopback и LAN).
 - Horizon сам добавляет `[mod_id] ` к `console_log`; `Logger` не должен добавлять префикс повторно.
 
