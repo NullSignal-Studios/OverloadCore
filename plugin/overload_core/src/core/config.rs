@@ -22,6 +22,7 @@ pub struct OverloadConfig {
     pub antigrief: AntiGriefConfig,
     pub perms: PermsConfig,
     pub essentials: EssentialsConfig,
+    pub protect: ProtectConfig,
 }
 
 impl Default for OverloadConfig {
@@ -33,6 +34,34 @@ impl Default for OverloadConfig {
             antigrief: AntiGriefConfig::default(),
             perms: PermsConfig::default(),
             essentials: EssentialsConfig::default(),
+            protect: ProtectConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProtectConfig {
+    /// Log block changes, container operations and explosions into `co_logs`.
+    pub enabled: bool,
+    /// Rows older than this many days are removed when the module starts.
+    pub retention_days: u64,
+    /// Background writer flush interval; a batch also flushes as soon as it reaches 100 rows.
+    pub batch_interval_ms: u64,
+    /// Default radius for `/co lookup`, `/co rollback` and `/co restore`.
+    pub default_radius: i32,
+    /// Upper bound for any command radius.
+    pub max_radius: i32,
+}
+
+impl Default for ProtectConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            retention_days: 14,
+            batch_interval_ms: 500,
+            default_radius: 10,
+            max_radius: 50,
         }
     }
 }

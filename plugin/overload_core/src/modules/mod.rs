@@ -6,3 +6,4 @@ pub mod auth;
 pub mod economy;
 pub mod essentials;
 pub mod perms;
+pub mod protect;

@@ -11,12 +11,12 @@ mod modules;
 use std::sync::{Arc, OnceLock};
 
 use mod_api::{
-    AttackEntityEvent, BreakBlockEvent, ConnectionAcceptedEvent, ContainerClickEvent,
-    ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
-    ItemTossEvent, LeftClickBlockEvent, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
-    PlayerLeavingEvent, PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    PlayerMoveEvent, PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
-    ReplaceVanillaCommandsEvent, RightClickBlockEvent,
+    AttackEntityEvent, BlockChangedByEvent, BreakBlockEvent, ConnectionAcceptedEvent,
+    ContainerClickEvent, ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
+    ItemTossEvent, LeftClickBlockEvent, LevelHost, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
+    PlayerContainerCloseEvent, PlayerContainerOpenEvent, PlayerLeavingEvent, PlayerLoginStartEvent,
+    PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent, PlayerPickItemEvent,
+    PlayerSwapHandsEvent, RegisterCommandsEvent, ReplaceVanillaCommandsEvent, RightClickBlockEvent,
     RightClickItemEvent, RunModCommandEvent, ServerChatEvent, ServerHost, ServerStartedEvent,
     ServerStoppingEvent, ServerTickEvent, ServerTickPhase, ServerboundPacketEvent,
     UseItemOnBlockEvent,
@@ -41,6 +41,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::perms::PERMS,
             &crate::modules::economy::ECONOMY,
             &crate::modules::essentials::ESSENTIALS,
+            &crate::modules::protect::PROTECT,
             &crate::modules::antibot::ANTIBOT,
             &crate::modules::antigrief::ANTIGRIEF,
         ];
@@ -189,6 +190,7 @@ impl Hooks for OverloadCore {
         crate::modules::perms::register_commands(event);
         crate::modules::economy::register_commands(event);
         crate::modules::essentials::register_commands(event);
+        crate::modules::protect::register_commands(event);
     }
 
     fn replace_vanilla_commands(
@@ -219,7 +221,11 @@ impl Hooks for OverloadCore {
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
-        crate::modules::essentials::run_mod_command(host, rt.api(), event)
+        let flow = crate::modules::essentials::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::protect::run_mod_command(host, rt.api(), event)
     }
 
     // --- interactions -----------------------------------------------------------------------
@@ -228,10 +234,21 @@ impl Hooks for OverloadCore {
         let Some(rt) = runtime() else {
             return Flow::Continue;
         };
-        if !matches!(&host, HostSide::Server(_)) {
+        let HostSide::Server(server) = host else {
             return Flow::Continue;
+        };
+        let flow = guard_interaction(rt, event.click.player);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
         }
-        guard_interaction(rt, event.click.player)
+        crate::modules::protect::on_block_click(
+            server,
+            rt.api(),
+            event.click.player,
+            event.click.dimension.key().id(),
+            event.click.pos,
+        );
+        Flow::Continue
     }
 
     fn right_click_item(&self, host: HostSide, event: &mut RightClickItemEvent<'_>) -> Flow {
@@ -254,11 +271,27 @@ impl Hooks for OverloadCore {
         guard_interaction(rt, event.click.player)
     }
 
-    fn left_click_block(&self, host: &mut dyn ServerHost, _event: &mut LeftClickBlockEvent) -> Flow {
-        match runtime() {
-            Some(rt) => guard_acting(rt, host),
-            None => Flow::Continue,
+    fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut LeftClickBlockEvent) -> Flow {
+        let Some(rt) = runtime() else {
+            return Flow::Continue;
+        };
+        let flow = guard_acting(rt, host);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
         }
+        if let Some(player) = host.players().acting_player() {
+            let uuid = player.uuid();
+            if let Some(dimension) = player.dimension(host).map(|dim| dim.to_string()) {
+                crate::modules::protect::on_block_click(
+                    host,
+                    rt.api(),
+                    uuid,
+                    &dimension,
+                    event.pos,
+                );
+            }
+        }
+        Flow::Continue
     }
 
     fn break_block(&self, host: &mut dyn ServerHost, _event: &mut BreakBlockEvent<'_>) -> Flow {
@@ -301,6 +334,30 @@ impl Hooks for OverloadCore {
         match runtime() {
             Some(rt) => guard_interaction(rt, event.player),
             None => Flow::Continue,
+        }
+    }
+
+    fn player_container_open(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerContainerOpenEvent<'_>,
+    ) {
+        crate::modules::protect::on_container_open(host, event);
+    }
+
+    fn player_container_close(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerContainerCloseEvent<'_>,
+    ) {
+        if let Some(rt) = runtime() {
+            crate::modules::protect::on_container_close(host, rt.api(), event);
+        }
+    }
+
+    fn block_changed_by(&self, level: &dyn LevelHost, event: &mut BlockChangedByEvent<'_>) {
+        if let Some(rt) = runtime() {
+            crate::modules::protect::on_block_changed(rt.api(), level, event);
         }
     }
 

@@ -7,7 +7,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension, TransactionBehavior,
+    params, params_from_iter,
+    types::Value,
+};
 
 /// Text key for a player's UUID (32 lowercase hex digits).
 pub fn uuid_key(uuid: u128) -> String {
@@ -43,6 +47,66 @@ fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64)
+}
+
+fn co_where_sql(filter: &CoFilter) -> (String, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut values = Vec::new();
+    if let Some(actor) = filter.actor.as_deref().map(str::trim).filter(|actor| !actor.is_empty()) {
+        clauses.push("(actor_name = ? COLLATE NOCASE OR actor_uuid = ? COLLATE NOCASE)".to_owned());
+        values.push(Value::Text(actor.to_owned()));
+        values.push(Value::Text(actor.to_owned()));
+    }
+    if let Some(since_ts) = filter.since_ts {
+        clauses.push("ts >= ?".to_owned());
+        values.push(Value::Integer(since_ts));
+    }
+    if let Some(dimension) = filter.dimension.as_deref().filter(|dimension| !dimension.is_empty()) {
+        clauses.push("dimension = ?".to_owned());
+        values.push(Value::Text(dimension.to_owned()));
+    }
+    if let (Some((cx, cy, cz)), Some(radius)) = (filter.center, filter.radius) {
+        let radius = i64::from(radius.max(0));
+        clauses.push(
+            "((x - ?) * (x - ?) + (y - ?) * (y - ?) + (z - ?) * (z - ?)) <= ?".to_owned(),
+        );
+        for coordinate in [cx, cx, cy, cy, cz, cz] {
+            values.push(Value::Integer(i64::from(coordinate)));
+        }
+        values.push(Value::Integer(radius.saturating_mul(radius)));
+    }
+    if !filter.actions.is_empty() {
+        let placeholders = vec!["?"; filter.actions.len()].join(", ");
+        clauses.push(format!("action IN ({placeholders})"));
+        values.extend(filter.actions.iter().cloned().map(Value::Text));
+    }
+    if let Some(rolled_back) = filter.rolled_back {
+        clauses.push("rolled_back = ?".to_owned());
+        values.push(Value::Integer(i64::from(rolled_back)));
+    }
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    (where_sql, values)
+}
+
+fn co_log_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoLogRow> {
+    Ok(CoLogRow {
+        id: row.get(0)?,
+        ts: row.get(1)?,
+        actor_uuid: row.get(2)?,
+        actor_name: row.get(3)?,
+        action: row.get(4)?,
+        dimension: row.get(5)?,
+        x: row.get(6)?,
+        y: row.get(7)?,
+        z: row.get(8)?,
+        old_data: row.get(9)?,
+        new_data: row.get(10)?,
+        rolled_back: row.get::<_, i64>(11)? != 0,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +189,54 @@ pub struct WarpEntry {
     pub position: LastPosition,
     pub created_by: Option<String>,
     pub created_at: i64,
+}
+
+/// One queued block/container change written by the background `protect` writer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoLogEntry {
+    pub ts: i64,
+    pub actor_uuid: String,
+    pub actor_name: String,
+    pub action: String,
+    pub dimension: String,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub old_data: Option<String>,
+    pub new_data: Option<String>,
+    pub rolled_back: bool,
+}
+
+/// One stored `co_logs` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoLogRow {
+    pub id: i64,
+    pub ts: i64,
+    pub actor_uuid: String,
+    pub actor_name: String,
+    pub action: String,
+    pub dimension: String,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub old_data: Option<String>,
+    pub new_data: Option<String>,
+    pub rolled_back: bool,
+}
+
+/// Filters shared by `/co lookup`, `/co rollback` and `/co restore`.
+#[derive(Clone, Debug, Default)]
+pub struct CoFilter {
+    /// Matches `actor_name` case-insensitively or `actor_uuid` exactly (`#explosion`).
+    pub actor: Option<String>,
+    pub since_ts: Option<i64>,
+    pub dimension: Option<String>,
+    pub center: Option<(i32, i32, i32)>,
+    pub radius: Option<i32>,
+    /// Restrict to these `action` values; empty means every action.
+    pub actions: Vec<String>,
+    /// Restrict to rolled-back (`true`) or active (`false`) rows.
+    pub rolled_back: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,7 +384,25 @@ impl Database {
                  pitch      REAL NOT NULL,
                  created_by TEXT,
                  created_at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS co_logs (
+                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                 ts          INTEGER NOT NULL,
+                 actor_uuid  TEXT NOT NULL,
+                 actor_name  TEXT NOT NULL,
+                 action      TEXT NOT NULL,
+                 dimension   TEXT NOT NULL,
+                 x           INTEGER NOT NULL,
+                 y           INTEGER NOT NULL,
+                 z           INTEGER NOT NULL,
+                 old_data    TEXT,
+                 new_data    TEXT,
+                 rolled_back INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_co_logs_pos_ts
+                 ON co_logs(dimension, x, y, z, ts);
+             CREATE INDEX IF NOT EXISTS idx_co_logs_actor_ts
+                 ON co_logs(actor_name, ts);",
         )
         .map_err(|e| db_error("migrate", e))?;
         Ok(Self {
@@ -1255,6 +1385,126 @@ impl Database {
             warps.push(row.map_err(|e| db_error("read warp row", e))?);
         }
         Ok(warps)
+    }
+
+    /// Deletes `co_logs` rows older than `before_ts` and returns how many were removed.
+    pub fn co_cleanup(&self, before_ts: i64) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM co_logs WHERE ts < ?1", params![before_ts])
+            .map_err(|e| db_error("cleanup co_logs", e))
+    }
+
+    /// Writes one protect batch in a single `BEGIN IMMEDIATE ... COMMIT` transaction.
+    pub fn co_insert_batch(&self, entries: &[CoLogEntry]) -> Result<(), StorageError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin co_logs batch", e))?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO co_logs
+                         (ts, actor_uuid, actor_name, action, dimension,
+                          x, y, z, old_data, new_data, rolled_back)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .map_err(|e| db_error("prepare co_logs insert", e))?;
+            for entry in entries {
+                stmt.execute(params![
+                    entry.ts,
+                    entry.actor_uuid,
+                    entry.actor_name,
+                    entry.action,
+                    entry.dimension,
+                    entry.x,
+                    entry.y,
+                    entry.z,
+                    entry.old_data,
+                    entry.new_data,
+                    i64::from(entry.rolled_back),
+                ])
+                .map_err(|e| db_error("insert co_logs row", e))?;
+            }
+        }
+        tx.commit().map_err(|e| db_error("commit co_logs batch", e))
+    }
+
+    /// Queries `co_logs` using the shared protect filters.
+    pub fn co_query(
+        &self,
+        filter: &CoFilter,
+        newest_first: bool,
+        limit: u32,
+    ) -> Result<Vec<CoLogRow>, StorageError> {
+        let conn = self.lock()?;
+        let (where_sql, mut values) = co_where_sql(filter);
+        let order = if newest_first { "DESC" } else { "ASC" };
+        values.push(Value::Integer(i64::from(limit.max(1))));
+        let sql = format!(
+            "SELECT id, ts, actor_uuid, actor_name, action, dimension,
+                    x, y, z, old_data, new_data, rolled_back
+             FROM co_logs{where_sql}
+             ORDER BY ts {order}, id {order}
+             LIMIT ?"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| db_error("prepare co_logs query", e))?;
+        let rows = stmt
+            .query_map(params_from_iter(values.iter()), co_log_row)
+            .map_err(|e| db_error("query co_logs", e))?;
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row.map_err(|e| db_error("read co_logs row", e))?);
+        }
+        Ok(result)
+    }
+
+    /// Latest rows at one exact block position, including every action type.
+    pub fn co_at(
+        &self,
+        dimension: &str,
+        x: i32,
+        y: i32,
+        z: i32,
+        limit: u32,
+    ) -> Result<Vec<CoLogRow>, StorageError> {
+        let filter = CoFilter {
+            dimension: Some(dimension.to_owned()),
+            center: Some((x, y, z)),
+            radius: Some(0),
+            ..CoFilter::default()
+        };
+        self.co_query(&filter, true, limit)
+    }
+
+    /// Marks rows as rolled back (`true`) or restored (`false`) atomically.
+    pub fn co_set_rolled_back(&self, ids: &[i64], rolled_back: bool) -> Result<usize, StorageError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin co_logs flag update", e))?;
+        let mut changed = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE co_logs SET rolled_back = ?1 WHERE id = ?2 AND rolled_back != ?1")
+                .map_err(|e| db_error("prepare co_logs flag update", e))?;
+            let flag = i64::from(rolled_back);
+            for id in ids {
+                changed += stmt
+                    .execute(params![flag, id])
+                    .map_err(|e| db_error("update co_logs flag", e))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| db_error("commit co_logs flag update", e))?;
+        Ok(changed)
     }
 
     pub fn audit(

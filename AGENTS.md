@@ -33,6 +33,10 @@
 - `src/modules/economy/` — целые центы, `BEGIN IMMEDIATE`-транзакции, команды `/bal /pay /eco /baltop`.
 - `src/modules/essentials/` — спавн, дома, варпы, `/tpa`/`/tpaccept`/`/tpdeny`, `/msg` (корни `msg`/`w`/`tell`
   заменяют vanilla через `replace_vanilla_commands`) и префиксы чата из `get_prefix`.
+- `src/modules/protect/` — `co_logs`: хуки только кладут записи в `mpsc`-очередь, фоновый поток
+  `overload-protect-writer` сбрасывает батчи (500 мс / 100 строк) одной `BEGIN IMMEDIATE`-транзакцией;
+  команды `/co i|lookup|rollback|restore`, права `overload.protect.admin|inspect|lookup|rollback`.
+  Контейнеры логируются разницей `container_listing` при open/close (в API нет actor-post-write хука вставки).
 - `test-server/` — локальный раннер Horizon Server 26.4.1 (`bind = ""`, порт 25565 для loopback и LAN).
 - Horizon сам добавляет `[mod_id] ` к `console_log`; `Logger` не должен добавлять префикс повторно.
 

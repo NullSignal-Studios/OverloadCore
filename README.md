@@ -1,9 +1,10 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и шесть модулей: `auth` (регистрация/вход), `perms` (группы и права),
+Ядро с реестром модулей и семь модулей: `auth` (регистрация/вход), `perms` (группы и права),
 `economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
-`antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
+`protect` (асинхронный блок-лог, поиск, откат и восстановление), `antibot` (лимиты подключений) и
+`antigrief` (антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -29,8 +30,8 @@
   логгер, SQLite-хранилище.
 - Хранилище: `<инстанс>/horizon-mod-data/overload_core/overload_core.db` (SQLite, WAL; таблицы
   `auth_users`, `player_last_pos`, `perm_groups`, `perm_nodes`, `perm_user_groups`, `eco_accounts`,
-  `eco_transactions`, `essentials_spawn`, `essentials_homes`, `essentials_warps`, `audit_log`, `meta`).
-  Пароли хранятся только как Argon2id-хеши.
+  `eco_transactions`, `essentials_spawn`, `essentials_homes`, `essentials_warps`, `co_logs`, `audit_log`,
+  `meta`). Пароли хранятся только как Argon2id-хеши.
 
 ### `auth` — авторизация
 - Команды: `/register <пароль> <пароль>` (алиас `/reg`), `/login <пароль>` (алиас `/l`),
@@ -112,6 +113,36 @@
 - **Кулдаун телепортов:** `[essentials] teleport_cooldown_secs = 5` для `/spawn`, `/home`, `/warp` и
   принятого `/tpaccept`; обход — `overload.essentials.cooldown.bypass`.
 
+### `protect` — блок-лог, поиск, откат и восстановление (аналог CoreProtect)
+- Таблица `co_logs` (`id`, `ts`, `actor_uuid`, `actor_name`, `action`, `dimension`, `x`, `y`, `z`,
+  `old_data`, `new_data`, `rolled_back`) с индексами `(dimension, x, y, z, ts)` и `(actor_name, ts)`.
+- События `block_changed_by` (`break`, `place`, `interact`, `explode`) и открытие/закрытие контейнеров
+  (`container_add`, `container_take`) только складываются в неблокирующую очередь
+  `std::sync::mpsc::channel`. Фоновый поток `overload-protect-writer` сбрасывает очередь одной
+  транзакцией `BEGIN IMMEDIATE ... COMMIT`: раз в `batch_interval_ms` (500 мс) или при 100 записях;
+  игровые хуки SQLite не трогают.
+- `break`: `old_data` — разрушенный блок, `new_data` — воздух; `place` — наоборот; `interact` — изменение
+  состояния блока игроком (двери, кнопки, плиты и т. п.); `explode` — блоки, уничтоженные взрывом
+  (`actor_uuid = "#explosion"`, `actor_name` — тип взрывчатки или `#explosion`).
+- Контейнеры: при открытии и закрытии меню игрока снимается официальный `container_listing` через
+  capability `ITEMS`; разница слотов пишется как `container_add` / `container_take` с `old_data`/`new_data`
+  вида `minecraft:stone x15`. В Horizon 26.4.1 нет post-write хука с игроком для вставки предмета в
+  контейнер, поэтому логируется итог визита игрока (разница снимков открытия и закрытия).
+- При старте удаляются записи старше `retention_days` (14 дней).
+- Команды (консоль разрешена; игроку нужно `overload.protect.admin` или точечное право):
+  - `/co i` (алиас `/co inspect`) — переключает режим инспектора (`overload.protect.inspect`): клик по
+    блоку/сундуку выводит в чат последние 10 записей по этим координатам;
+  - `/co lookup [u:<player>] [t:<time>] [r:<radius>]` (`overload.protect.lookup`) — поиск событий;
+    `t:` — `30s`, `10m`, `1h`, `2d`, `1w` (по умолчанию `1h`), `r:` ограничивается `max_radius` и
+    центрируется на игроке (по умолчанию `default_radius = 10`);
+  - `/co rollback [u:<player>] [t:<time>] [r:<radius>]` (`overload.protect.rollback`) — откатывает
+    найденные `break`/`place`/`interact`/`explode` в обратном порядке (`break` возвращает `old_data`,
+    `place` возвращает `old_data`/воздух) и помечает записи `rolled_back = 1`;
+  - `/co restore [u:<player>] [t:<time>] [r:<radius>]` (право `overload.protect.rollback`) — возвращает
+    откаченные записи в прямом порядке (`new_data`) и снимает `rolled_back`.
+- Перед `lookup`/`rollback`/`restore` очередь принудительно сбрасывается, чтобы только что сделанные
+  изменения были видны; записи от самого отката приходят с причиной `Mod` и в лог не попадают.
+
 ### `antibot` — защита от ботов и флуда подключениями
 - Лимит принятых подключений с IP: 20 за 60 с; превышение — временная блокировка IP на 600 с.
 - Лимит одновременных сессий с одного IP: 3 (отказ на `player_login_start` с причиной).
@@ -155,7 +186,7 @@ OverloadCore/
 │       │   ├── sessions.rs      PlayerSession, AuthStatus, SessionRegistry
 │       │   ├── checks.rs        ProtectionChecks (подключения, трафик, статистика)
 │       │   ├── permissions.rs   PermissionService (кэш, wildcard/negative evaluation)
-│       │   ├── storage.rs       SQLite-хранилище (auth, perms, eco, audit)
+│       │   ├── storage.rs       SQLite-хранилище (auth, perms, eco, essentials, protect, audit)
 │       │   ├── logger.rs        логгер в консоль Horizon
 │       │   └── text.rs          Text-хелперы (colored, plain)
 │       └── modules/
@@ -163,6 +194,7 @@ OverloadCore/
 │           ├── perms/mod.rs     группы, права, команды /perm
 │           ├── economy/mod.rs   счета, атомарные операции, команды /bal /pay /eco /baltop
 │           ├── essentials/mod.rs спавн, дома, варпы, tpa, /msg и префиксы чата
+│           ├── protect/mod.rs    асинхронный блок-лог, /co i|lookup|rollback|restore
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
 └── test-server/
@@ -219,6 +251,13 @@ bootstrap_admins = []            # ники, проходящие все про�
 max_homes = 3                    # лимит домов (обход: overload.essentials.homes.unlimited)
 tpa_timeout_secs = 60            # время жизни запроса /tpa
 teleport_cooldown_secs = 5       # кулдаун телепортов (обход: overload.essentials.cooldown.bypass)
+
+[protect]
+enabled = true                   # писать block/container/explosion события в co_logs
+retention_days = 14              # чистка старых записей при старте
+batch_interval_ms = 500          # интервал сброса батча (также при 100 записях)
+default_radius = 10              # радиус /co lookup|rollback|restore по умолчанию
+max_radius = 50                  # максимальный радиус
 ```
 
 ## Сборка
@@ -398,7 +437,18 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   `NoPerms` (группа `vip`, префикс `[VIP]`) в чате отображается как `<NoPerms> [VIP] hello vip`;
   `/setwarp hacked` от `NoPerms` отклонён (`overload.essentials.warp.admin`), 4-й дом упёрся в
   `max_homes = 3`, повторный `/spawn` без права обхода получил кулдаун, а админ с `*` телепортировался
-  повторно без задержки.
+  повторно без задержки;
+- `protect`: два игрока поставили и сломали блоки на площадке — `PosTester` поставил камень в
+  `(127, 151, -31)`, `NoPerms` — дубовые доски в `(132, 151, -30)`, `NoPerms` сломал камень в
+  `(130, 150, -31)`, `PosTester` — в `(128, 150, -30)`; все 4 события записались в `co_logs`
+  (`old_data`/`new_data` с точными состояниями блоков); `/co lookup u:PosTester t:10m r:10` и
+  `u:NoPerms` показали эти записи; `/co i` + клик по блоку вывел последние записи в чат;
+  `/co rollback u:PosTester t:10m r:10` вернул 5 блоков (поставленные блоки стали воздухом,
+  сломанный камень вернулся, `rolled_back = 1`), `/co rollback u:NoPerms ...` — ещё 4 блока
+  (доски стали воздухом, два сломанных блока вернулись);
+  `/co restore` для обоих игроков вернул мир к состоянию до отката и сбросил `rolled_back = 0`;
+  `NoPerms` получил отказ на `/co i` и `/co rollback` (`overload.protect.inspect` / `.rollback`);
+  перемещение стакана камня в сундук и обратно записалось как `container_add` и `container_take`.
 
 ## Git и GitHub
 
