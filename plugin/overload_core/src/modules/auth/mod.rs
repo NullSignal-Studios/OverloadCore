@@ -24,7 +24,7 @@ use mod_api::{
 
 use crate::{
     api::{
-        OverloadAPI,
+        LastPosition, OverloadAPI,
         text::{colored, plain},
     },
     core::{
@@ -205,6 +205,7 @@ pub fn on_player_logged_in(host: &mut dyn ServerHost, api: &OverloadAPI, uuid: u
     api.sessions().set_registered(uuid, registered);
     if !enabled {
         api.sessions().set_authenticated(uuid, true);
+        restore_last_position(host, api, uuid, name);
         return;
     }
 
@@ -239,6 +240,119 @@ pub fn on_player_logged_out(api: &OverloadAPI, uuid: u128, name: &str) {
             uuid,
             name: name.to_owned(),
         });
+    }
+}
+
+/// Called from `player_leaving` (before the player is removed and saved): stores the position
+/// they are standing at so the next successful login can put them back there.
+///
+/// An unauthenticated session is still parked at the join/spawn point; saving it would erase
+/// the real last position on a login timeout, a kick or a reconnect before `/login`.
+pub fn on_player_leaving(host: &mut dyn ServerHost, api: &OverloadAPI, uuid: u128) {
+    let enabled = state().enabled;
+    let authenticated = api.sessions().get(uuid).is_some_and(|session| session.authenticated);
+    if enabled && !authenticated {
+        return;
+    }
+    let Some(player) = host.player(uuid) else {
+        return;
+    };
+    let entity = player.entity();
+    let (Some(position), Some(rotation), Some(dimension)) = (
+        entity.position(host),
+        entity.rotation(host),
+        player.dimension(host).map(|dimension| dimension.to_string()),
+    ) else {
+        return;
+    };
+    let saved = LastPosition {
+        dimension,
+        x: position[0],
+        y: position[1],
+        z: position[2],
+        yaw: rotation[0],
+        pitch: rotation[1],
+    };
+    match api.storage() {
+        Ok(db) => {
+            if let Err(error) = db.save_last_position(uuid, &saved) {
+                api.logger().warn(
+                    host,
+                    format!("auth: cannot save last position for {uuid:032x}: {error}"),
+                );
+            }
+        }
+        Err(error) => api.logger().warn(
+            host,
+            format!("auth: cannot save last position for {uuid:032x}: {error}"),
+        ),
+    }
+}
+
+/// Teleports an authenticated player back to the stored position and view direction, if any.
+fn restore_last_position(host: &mut dyn ServerHost, api: &OverloadAPI, uuid: u128, name: &str) {
+    let db = match api.storage() {
+        Ok(db) => db,
+        Err(error) => {
+            api.logger().warn(
+                host,
+                format!("auth: cannot restore last position for {name}: {error}"),
+            );
+            return;
+        }
+    };
+    let saved = match db.last_position(uuid) {
+        Ok(Some(saved)) => saved,
+        Ok(None) => return,
+        Err(error) => {
+            api.logger().warn(
+                host,
+                format!("auth: cannot read last position for {name}: {error}"),
+            );
+            return;
+        }
+    };
+    if !saved.is_finite() || saved.dimension.is_empty() {
+        api.logger().warn(
+            host,
+            format!("auth: ignoring invalid saved position for {name}"),
+        );
+        return;
+    }
+    let Some(player) = host.player(uuid) else {
+        return;
+    };
+    let current_dimension = player
+        .dimension(host)
+        .map(|dimension| dimension.to_string());
+    let restored = if current_dimension.as_deref() == Some(saved.dimension.as_str()) {
+        player
+            .entity()
+            .teleport_to(host, saved.position(), Some(saved.rotation()))
+    } else {
+        player.entity().teleport_to_level(
+            host,
+            &saved.dimension,
+            saved.position(),
+            Some(saved.rotation()),
+        )
+    };
+    if restored {
+        api.logger().info(
+            host,
+            format!(
+                "auth: {name} restored last position in {} ({:.2}, {:.2}, {:.2})",
+                saved.dimension, saved.x, saved.y, saved.z
+            ),
+        );
+    } else {
+        api.logger().warn(
+            host,
+            format!(
+                "auth: cannot restore last position for {name} in {}",
+                saved.dimension
+            ),
+        );
     }
 }
 
@@ -559,6 +673,7 @@ fn handle_register(
             });
             api.logger()
                 .info(host, format!("auth: {} registered", session.name));
+            restore_last_position(host, api, uuid, &session.name);
             vec![colored(messages.register_ok.clone(), "green")]
         }
         Err(error) if error.to_string().contains("already registered") => {
@@ -634,6 +749,7 @@ fn handle_login(
                 name: session.name.clone(),
             });
             api.logger().info(host, format!("auth: {} signed in", session.name));
+            restore_last_position(host, api, uuid, &session.name);
             vec![colored(messages.login_ok.clone(), "green")]
         }
         Ok(false) => {

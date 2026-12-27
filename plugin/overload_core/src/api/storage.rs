@@ -50,6 +50,32 @@ pub struct AuthUser {
     pub updated_at: i64,
 }
 
+/// Last known world position of a player, saved on quit and restored after login.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastPosition {
+    pub dimension: String,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl LastPosition {
+    pub fn position(&self) -> [f64; 3] {
+        [self.x, self.y, self.z]
+    }
+
+    pub fn rotation(&self) -> [f32; 2] {
+        [self.yaw, self.pitch]
+    }
+
+    pub fn is_finite(&self) -> bool {
+        self.position().iter().all(|value| value.is_finite())
+            && self.rotation().iter().all(|value| value.is_finite())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditEntry {
     pub id: i64,
@@ -97,6 +123,16 @@ impl Database {
              CREATE TABLE IF NOT EXISTS meta (
                  key   TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS player_last_pos (
+                 uuid       TEXT PRIMARY KEY NOT NULL,
+                 dimension  TEXT NOT NULL,
+                 x          REAL NOT NULL,
+                 y          REAL NOT NULL,
+                 z          REAL NOT NULL,
+                 yaw        REAL NOT NULL,
+                 pitch      REAL NOT NULL,
+                 updated_at INTEGER NOT NULL
              );",
         )
         .map_err(|e| db_error("migrate", e))?;
@@ -216,6 +252,63 @@ impl Database {
         })
         .map(|count| count.max(0) as u64)
         .map_err(|e| db_error("count auth users", e))
+    }
+
+    /// Saves (or replaces) the player's last position.
+    pub fn save_last_position(&self, uuid: u128, position: &LastPosition) -> Result<(), StorageError> {
+        if !position.is_finite() || position.dimension.is_empty() {
+            return Err(StorageError::new("invalid last position"));
+        }
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO player_last_pos
+                 (uuid, dimension, x, y, z, yaw, pitch, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(uuid) DO UPDATE SET
+                 dimension = excluded.dimension,
+                 x = excluded.x,
+                 y = excluded.y,
+                 z = excluded.z,
+                 yaw = excluded.yaw,
+                 pitch = excluded.pitch,
+                 updated_at = excluded.updated_at",
+            params![
+                uuid_key(uuid),
+                position.dimension,
+                position.x,
+                position.y,
+                position.z,
+                f64::from(position.yaw),
+                f64::from(position.pitch),
+                unix_now(),
+            ],
+        )
+        .map_err(|e| db_error("save last position", e))?;
+        Ok(())
+    }
+
+    /// Returns the player's saved last position, if any.
+    pub fn last_position(&self, uuid: u128) -> Result<Option<LastPosition>, StorageError> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                "SELECT dimension, x, y, z, yaw, pitch
+                 FROM player_last_pos WHERE uuid = ?1",
+                params![uuid_key(uuid)],
+                |row| {
+                    Ok(LastPosition {
+                        dimension: row.get::<_, String>(0)?,
+                        x: row.get::<_, f64>(1)?,
+                        y: row.get::<_, f64>(2)?,
+                        z: row.get::<_, f64>(3)?,
+                        yaw: row.get::<_, f64>(4)? as f32,
+                        pitch: row.get::<_, f64>(5)? as f32,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| db_error("read last position", e))?;
+        Ok(row)
     }
 
     pub fn audit(

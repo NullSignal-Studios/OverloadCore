@@ -14,8 +14,9 @@ use mod_api::{
     AttackEntityEvent, BreakBlockEvent, ConnectionAcceptedEvent, ContainerClickEvent,
     ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
     ItemTossEvent, LeftClickBlockEvent, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
-    PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent,
-    PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent, RightClickBlockEvent,
+    PlayerLeavingEvent, PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PlayerMoveEvent, PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
+    RightClickBlockEvent,
     RightClickItemEvent, RunModCommandEvent, ServerChatEvent, ServerHost, ServerStartedEvent,
     ServerStoppingEvent, ServerTickEvent, ServerTickPhase, ServerboundPacketEvent,
     UseItemOnBlockEvent,
@@ -107,6 +108,12 @@ impl Hooks for OverloadCore {
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
         if let Some(rt) = runtime() {
             crate::modules::auth::on_player_logged_in(host, rt.api(), event.player, event.name);
+        }
+    }
+
+    fn player_leaving(&self, host: &mut dyn ServerHost, event: &mut PlayerLeavingEvent<'_>) {
+        if let Some(rt) = runtime() {
+            crate::modules::auth::on_player_leaving(host, rt.api(), event.player);
         }
     }
 

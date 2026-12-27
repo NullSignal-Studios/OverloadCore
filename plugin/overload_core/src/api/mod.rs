@@ -23,7 +23,7 @@ pub use logger::Logger;
 #[allow(unused_imports)]
 pub use sessions::{AuthStatus, PlayerSession, SessionRegistry};
 #[allow(unused_imports)]
-pub use storage::{AuditEntry, AuthUser, Database, StorageError, uuid_key};
+pub use storage::{AuditEntry, AuthUser, Database, LastPosition, StorageError, uuid_key};
 
 use crate::core::event_bus::{CoreEvent, EventBus};
 
