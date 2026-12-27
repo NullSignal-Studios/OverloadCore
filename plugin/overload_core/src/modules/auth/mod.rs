@@ -674,6 +674,7 @@ fn handle_register(
             api.logger()
                 .info(host, format!("auth: {} registered", session.name));
             restore_last_position(host, api, uuid, &session.name);
+            crate::modules::resync_command_tree_for(host, uuid);
             vec![colored(messages.register_ok.clone(), "green")]
         }
         Err(error) if error.to_string().contains("already registered") => {
@@ -750,6 +751,7 @@ fn handle_login(
             });
             api.logger().info(host, format!("auth: {} signed in", session.name));
             restore_last_position(host, api, uuid, &session.name);
+            crate::modules::resync_command_tree_for(host, uuid);
             vec![colored(messages.login_ok.clone(), "green")]
         }
         Ok(false) => {

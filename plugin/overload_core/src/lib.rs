@@ -14,12 +14,12 @@ use mod_api::{
     AttackEntityEvent, BlockChangedByEvent, BreakBlockEvent, ConnectionAcceptedEvent,
     ContainerClickEvent, ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
     ItemTossEvent, LeftClickBlockEvent, LevelHost, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
-    PlayerContainerCloseEvent, PlayerContainerOpenEvent, PlayerLeavingEvent, PlayerLoginStartEvent,
-    PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent, PlayerPickItemEvent,
-    PlayerSwapHandsEvent, RegisterCommandsEvent, ReplaceVanillaCommandsEvent, RightClickBlockEvent,
-    RightClickItemEvent, RunModCommandEvent, ServerChatEvent, ServerHost, ServerStartedEvent,
-    ServerStoppingEvent, ServerTickEvent, ServerTickPhase, ServerboundPacketEvent,
-    UseItemOnBlockEvent,
+    PlayerCommandsSentEvent, PlayerContainerCloseEvent, PlayerContainerOpenEvent,
+    PlayerLeavingEvent, PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PlayerMoveEvent, PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
+    ReplaceVanillaCommandsEvent, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent,
+    ServerChatEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent, ServerTickEvent,
+    ServerTickPhase, ServerboundPacketEvent, TabCompleteEvent, UseItemOnBlockEvent,
 };
 
 use crate::{
@@ -208,6 +208,22 @@ impl Hooks for OverloadCore {
         event.roots.push("tell".into());
         // `/scoreboard` is a documented alias of `/sb` (the per-player sidebar toggle).
         event.roots.push("scoreboard".into());
+    }
+
+    fn player_commands_sent(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut PlayerCommandsSentEvent<'_>,
+    ) {
+        if let Some(rt) = runtime() {
+            crate::modules::display::on_player_commands_sent(rt.api(), event);
+        }
+    }
+
+    fn tab_complete(&self, host: &mut dyn ServerHost, event: &mut TabCompleteEvent<'_>) {
+        if let Some(rt) = runtime() {
+            crate::modules::display::on_tab_complete(host, rt.api(), event);
+        }
     }
 
     fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {

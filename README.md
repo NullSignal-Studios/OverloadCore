@@ -152,23 +152,37 @@
 
 ### `display` — Tab-лист, sidebar и интерактивный чат
 - **Tab:** `PlayerRef::tab_list(header, footer)` (заголовок и подвал из `tab_header`/`tab_footer`,
-  многострочные, с `&`-кодами и hex `&#RRGGBB`). Имя игрока в списке задаётся
-  `PlayerRef::set_list_name`: при заданном `OverloadAPI::get_prefix` показывается
-  `tab_player_format` (`%prefix% %player%`), без префикса остаётся обычный ник. В API также есть
-  хук `player_tab_list_name_format`, но прямое имя списка надёжнее обновляется при reload.
-- **Sidebar:** `PlayerRef::set_sidebar(Some(Sidebar))` — заголовок `sidebar_title` и до 15 строк
-  `sidebar_lines` (без справа чисел, `SidebarLine.value = None`), только для конкретного клиента.
+  многострочные, с `&`-кодами, hex `&#RRGGBB` и посимвольными градиентами
+  `<g:#RRGGBB:#RRGGBB>текст</g>`, включая `&l` внутри). Дефолтный пресет: пустые строки-«воздух»
+  сверху/снизу, градиентный заголовок `<g:#FFB300:#FF6D00>&lOVERLOAD</g>`, тонкий разделитель и
+  спокойные метрики `Онлайн`/`TPS`/`Баланс`/`Пинг`. Имя игрока задаётся `PlayerRef::set_list_name`:
+  при заданном `OverloadAPI::get_prefix` показывается `tab_player_format` (`%prefix% %player%`), без
+  префикса остаётся обычный ник.
+- **Sidebar:** `PlayerRef::set_sidebar(Some(Sidebar))` — градиентный заголовок и 7 компактных строк
+  без жирного шрифта: серые подписи `#6B7280`, светлые значения `#E5E7EB`, акценты `#FFB300`/`#FBBF24`.
   `/sb` (алиасы `/sidebar`, `/scoreboard`; корень vanilla `/scoreboard` заменяется через
-  `replace_vanilla_commands`) включает/выключает панель игрока (состояние в памяти);
-  `/scoreboard` больше не запускает ванильную команду scoreboard.
+  `replace_vanilla_commands`) включает/выключает панель игрока (состояние в памяти).
 - **Интерактивный чат:** при `chat_enabled` публичное сообщение форматируется по `chat_format`
-  (`%prefix% &f%player%&8: &f%message%`). Ник кликабелен: `click = SuggestCommand("/msg <ник> ")`,
-  hover показывает группу, баланс и подсказку «Написать в ЛС». В тексте сообщения работают
-  `[pos]`/`[coords]` (координаты и мир, click — копировать координаты, hover — мир и координаты),
-  `[bal]` (баланс из `OverloadAPI::get_balance`) и `[item]` (предмет в основной руке, количество и
-  hover `TextHover::Item`). Поддерживаются `&0`–`&f`, `&k`–`&o`, `&r` и `&#RRGGBB`.
-  Ванильная обёртка `<ник> ` отменяется: готовая строка отправляется через
-  `host.messages().broadcast` всем игрокам и в лог сервера, а `server_chat` отменяется.
+  (`%prefix% &#E5E7EB%player% &#6B7280› &#F3F4F6%message%`; при пустом префиксе лишний пробел не
+  выводится). Ник кликабелен: `click = SuggestCommand("/msg <ник> ")`, hover показывает группу,
+  баланс и «Написать в ЛС». Метки в сообщении:
+  `[pos]`/`[coords]` → `[⌖ x, y, z]` (акцент `#38BDF8`, click — копировать координаты, hover — мир и
+  «Кликните, чтобы скопировать»), `[bal]` → `[$баланс]` (`#FBBF24`),
+  `[item]` → `[Предмет xN]` (`#E5E7EB`/`#9CA3AF`, hover `TextHover::Item`). Поддерживаются `&0`–`&f`,
+  `&k`–`&o`, `&r`, `&#RRGGBB` и `<g:…>…</g>`. Ванильная обёртка `<ник> ` отменяется: строка уходит
+  через `host.messages().broadcast` всем игрокам и в лог, а `server_chat` отменяется.
+- **Команды и подсказки:** подкоманды (`/co lookup|rollback|restore`, `/eco give|take|set`,
+  `/tab reload`, `/display reload`, `/perm group|user|check`) зарегистрированы явными литералами;
+  онлайн-цели `/pay`, `/tpa`, `/msg`, `/w`, `/tell` используют typed-аргумент `player` (подсказки
+  ников от клиента). `/home`, `/delhome`, `/warp`, `/delwarp`, `/bal`, `/eco`, `/perm` и
+  `/co lookup|rollback|restore` получают серверные подсказки через `tab_complete` (дома, варпы,
+  игроки, группы, `u:`/`t:`/`r:`-токены с tooltip). `/co` оставляет colon-синтаксис
+  `u:<player> t:<time> r:<radius>` одним greedy `text`-аргументом, потому что typed-`word` в
+  Horizon 26.4.1 отклоняет `:` внутри токена. `player_commands_sent` скрывает админ-корни без
+  соответствующих прав и оставляет неавторизованным только auth-команды; после `/login`/`/register`
+  и после мутаций `/perm` (а также `perm_set_group`/`perm_set_node` через `ai_api`) дерево команд
+  пересылается (`player_resend_command_tree`). У Horizon API нет поля `description` у команды —
+  только `usage`-строка; описания доступны в tooltip серверных подсказок.
 - **Плейсхолдеры:** общий резолвер для Tab, sidebar и чата: `%player%`, `%prefix%`, `%group%`,
   `%balance%`, `%online%`, `%tps%`, `%ping%`, `%world%`, `%x%`, `%y%`, `%z%` (TPS — из
   `host.tick_stats()`, пинг — `PlayerRef::latency`, группа — `get_primary_group`).
@@ -342,26 +356,31 @@ enabled = true
 update_interval_ms = 1000        # обновление Tab и sidebar (не каждый тик)
 tab_enabled = true
 tab_header = [
-  "&6&lOVERLOAD",
-  "&7Онлайн: &f%online% &8| &7TPS: &a%tps%",
+  "",
+  "<g:#FFB300:#FF6D00>&lOVERLOAD</g>",
+  "&#6B7280────────────────",
+  "&#6B7280Онлайн: &#E5E7EB%online%  &#6B7280•  &#6B7280TPS: &#E5E7EB%tps%",
+  "",
 ]
 tab_footer = [
-  "&7Баланс: &e%balance% &8| &7Пинг: &a%ping%ms",
+  "",
+  "&#6B7280Баланс: &#FFB300%balance%  &#6B7280•  &#6B7280Пинг: &#E5E7EB%ping%ms",
+  "",
 ]
 tab_player_format = "%prefix% %player%"   # при пустом префиксе остаётся обычный ник
 sidebar_enabled = true
-sidebar_title = "&6&lOVERLOAD"
+sidebar_title = "<g:#FFB300:#FF6D00>&lOVERLOAD</g>"
 sidebar_lines = [
-  "&7Игрок: &f%player%",
-  "&7Группа: %prefix% &f%group%",
-  "&7Баланс: &e%balance%",
-  "&7Онлайн: &f%online%",
-  "&7Мир: &f%world%",
-  "&7Координаты: &f%x%, %y%, %z%",
-  "&8overload.server",
+  "&#6B7280Игрок  &#E5E7EB%player%",
+  "&#6B7280Группа  %prefix% &#FFB300%group%",
+  "&#6B7280Баланс  &#FBBF24%balance%",
+  "&#6B7280Онлайн  &#E5E7EB%online%",
+  "&#6B7280Мир  &#E5E7EB%world%",
+  "&#6B7280Координаты  &#E5E7EB%x%, %y%, %z%",
+  "&#6B7280overload.server",
 ]
 chat_enabled = true
-chat_format = "%prefix% &f%player%&8: &f%message%"
+chat_format = "%prefix% &#E5E7EB%player% &#6B7280› &#F3F4F6%message%"
 
 [economy]
 currency_name = "монет"         # валюта словами, если currency_symbol пустой
@@ -576,6 +595,14 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   bold-кодами); `/tab reload` без рестарта применил новые заголовки `RELOADED TAB`,
   `RELOADED` и строки sidebar, а `NoPerms` на `/display reload` получил отказ
   (`overload.display.admin`);
+- `display` (полировка 6.5): в клиенте проверены посимвольные градиенты
+  `<g:#FFB300:#FF6D00>&lOVERLOAD</g>` в заголовке Tab и sidebar (тёплый янтарь слева направо),
+  «воздух» пустыми строками, разделитель и спокойные метрики; 7 компактных строк sidebar без
+  жирного; новые метки чата от `NoPerms` с алмазом в руке:
+  `[VIP] NoPerms › click [⌖ 92, 143, -41] [$20.14] [Diamond x3] RED`; `/tab reload` без рестарта
+  применил градиентный заголовок `RELOAD` (`#00C853 → #00B0FF`); после `/login` дерево команд
+  пересылается, `/pay`, `/msg`, `/tpa`, `/co lookup u:PosTester t:2d r:200` работают с новыми
+  usage-строками, а `player_commands_sent`/`tab_complete` фильтруют и дополняют команды по правам;
 - `economy` (валюта): при дефолтных `[economy]` (`currency_symbol = "$"`, `symbol_position = "prefix"`)
   `/bal` показал `$100.00`, `/eco give NoPerms 12.34` — `$12.34`, `/pay NoPerms 1.25` —
   `$1.25`/`$98.75`, `/baltop` — `$110.75`, `$98.75`, `$13.59`; sidebar и `%balance%` показывают

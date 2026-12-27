@@ -48,7 +48,7 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
         .push(Command::new("bal [player:word]").alias("balance"));
     event
         .commands
-        .push(Command::new("pay <player:word> <amount:word>"));
+        .push(Command::new("pay <player:player> <amount:word>"));
     event
         .commands
         .push(Command::new("eco give <player:word> <amount:word>"));
@@ -70,6 +70,29 @@ fn word_arg<'a>(invocation: &'a CommandInvocation, name: &str) -> Option<&'a str
             CommandArgumentValue::String(value) => Some(value.as_str()),
             _ => None,
         })
+}
+
+fn player_target_arg(
+    host: &dyn ServerHost,
+    api: &OverloadAPI,
+    invocation: &CommandInvocation,
+    name: &str,
+) -> Option<(u128, String)> {
+    let argument = invocation.arguments.iter().find(|argument| argument.name == name)?;
+    match &argument.value {
+        CommandArgumentValue::Player(player) => {
+            let uuid = player.uuid();
+            let resolved = api
+                .sessions()
+                .get(uuid)
+                .map(|session| session.name)
+                .or_else(|| player.name(host))
+                .unwrap_or_else(|| format!("{uuid:032x}"));
+            Some((uuid, resolved))
+        }
+        CommandArgumentValue::String(value) => api.resolve_player(host, value),
+        _ => None,
+    }
 }
 
 fn green(message: impl Into<String>) -> Text {
@@ -230,14 +253,11 @@ fn handle_pay(
     {
         return vec![red("Сначала войдите в аккаунт: /login <пароль>")];
     }
-    let (Some(target_name), Some(amount_raw)) = (
-        word_arg(invocation, "player"),
-        word_arg(invocation, "amount"),
-    ) else {
+    let Some(amount_raw) = word_arg(invocation, "amount") else {
         return vec![plain("Использование: /pay <player> <amount>")];
     };
-    let Some((to_uuid, to_name)) = api.resolve_player(host, target_name) else {
-        return vec![red(format!("Игрок {target_name} не найден."))];
+    let Some((to_uuid, to_name)) = player_target_arg(host, api, invocation, "player") else {
+        return vec![plain("Использование: /pay <player> <amount>")];
     };
     if to_uuid == from_uuid {
         return vec![red("Нельзя переводить деньги самому себе.")];

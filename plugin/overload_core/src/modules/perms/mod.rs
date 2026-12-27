@@ -120,13 +120,23 @@ pub fn run_mod_command(
     if !root.eq_ignore_ascii_case("perm") {
         return Flow::Continue;
     }
-    let lines = if is_admin(api, event.source) {
+    let allowed = is_admin(api, event.source);
+    let mutates = event.command.literals.iter().any(|literal| {
+        matches!(
+            literal.to_ascii_lowercase().as_str(),
+            "create" | "setperm" | "setprefix" | "setgroup"
+        )
+    });
+    let lines = if allowed {
         handle_perm(host, api, event.command)
     } else {
         vec![red(format!("Недостаточно прав: нужно право {PERM_ADMIN_NODE}."))]
     };
     for line in lines {
         let _ = host.commands().feedback(line);
+    }
+    if allowed && mutates {
+        crate::modules::resync_command_trees_all(host, api);
     }
     Flow::Cancel
 }

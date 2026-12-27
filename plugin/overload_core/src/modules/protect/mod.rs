@@ -666,15 +666,44 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("co restore [args:text]"));
 }
 
-fn text_arg<'a>(invocation: &'a CommandInvocation, name: &str) -> Option<&'a str> {
-    invocation
-        .arguments
-        .iter()
-        .find(|argument| argument.name == name)
-        .and_then(|argument| match &argument.value {
-            CommandArgumentValue::String(value) => Some(value.as_str()),
-            _ => None,
-        })
+/// Parses `u:<player>`, `t:<time>`, `r:<radius>` tokens from the greedy `[args:text]` query.
+/// Horizon's typed `word` argument rejects `:` in tokens, so the colon query form stays one
+/// greedy argument; `tab_complete` supplies `u:`/`t:`/`r:` suggestions for mobile clients.
+fn query_tokens(invocation: &CommandInvocation) -> Result<Vec<(String, String)>, String> {
+    let mut tokens = Vec::new();
+    for argument in &invocation.arguments {
+        let CommandArgumentValue::String(raw) = &argument.value else {
+            continue;
+        };
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let argument_key = argument.name.to_ascii_lowercase();
+        if argument_key == "args" {
+            for token in raw.split_whitespace() {
+                let Some((prefix, value)) = token.split_once(':') else {
+                    return Err(format!(
+                        "Неизвестный параметр `{token}`. Используйте u:<player>, t:<time>, r:<radius>."
+                    ));
+                };
+                let value = value.trim();
+                if value.is_empty() {
+                    return Err(format!("Пустое значение параметра `{prefix}:`."));
+                }
+                let key = prefix.to_ascii_lowercase();
+                if !matches!(key.as_str(), "u" | "t" | "r") {
+                    return Err(format!(
+                        "Неизвестный параметр `{prefix}:`. Используйте u:<player>, t:<time>, r:<radius>."
+                    ));
+                }
+                tokens.push((key, value.to_owned()));
+            }
+        } else if matches!(argument_key.as_str(), "u" | "t" | "r") {
+            tokens.push((argument_key, raw.to_owned()));
+        }
+    }
+    Ok(tokens)
 }
 
 pub fn run_mod_command(
@@ -831,39 +860,28 @@ fn parse_request(
         None
     };
 
-    if let Some(args) = text_arg(invocation, "args") {
-        for token in args.split_whitespace() {
-            let Some((key, value)) = token.split_once(':') else {
-                return Err(format!(
-                    "Неизвестный параметр `{token}`. Используйте u:<player>, t:<time>, r:<radius>."
-                ));
-            };
-            let value = value.trim();
-            if value.is_empty() {
-                return Err(format!("Пустое значение параметра `{key}:`."));
+    for (key, value) in query_tokens(invocation)? {
+        match key.as_str() {
+            "u" => {
+                actor = Some(match api.resolve_player(host, &value) {
+                    Some((_, name)) => name,
+                    None => value,
+                });
             }
-            match key.to_ascii_lowercase().as_str() {
-                "u" => {
-                    actor = Some(match api.resolve_player(host, value) {
-                        Some((_, name)) => name,
-                        None => value.to_owned(),
-                    });
+            "t" => time_secs = parse_duration_secs(&value)?,
+            "r" => {
+                if center.is_none() {
+                    return Err("Радиус можно указать только игроку.".into());
                 }
-                "t" => time_secs = parse_duration_secs(value)?,
-                "r" => {
-                    if center.is_none() {
-                        return Err("Радиус можно указать только игроку.".into());
-                    }
-                    let parsed: i32 = value
-                        .parse()
-                        .map_err(|_| format!("Некорректный радиус `{value}`."))?;
-                    radius = Some(parsed.clamp(0, max_radius));
-                }
-                other => {
-                    return Err(format!(
-                        "Неизвестный параметр `{other}:`. Используйте u:<player>, t:<time>, r:<radius>."
-                    ));
-                }
+                let parsed: i32 = value
+                    .parse()
+                    .map_err(|_| format!("Некорректный радиус `{value}`."))?;
+                radius = Some(parsed.clamp(0, max_radius));
+            }
+            other => {
+                return Err(format!(
+                    "Неизвестный параметр `{other}`. Используйте u:<player>, t:<time>, r:<radius>."
+                ));
             }
         }
     }

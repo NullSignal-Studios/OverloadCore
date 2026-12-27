@@ -1415,6 +1415,7 @@ fn handle_config_patch(
             Err(error) => reload_errors.push(json!({ "module": module.name(), "error": error })),
         }
     }
+    crate::modules::resync_command_trees_all(host, api);
     if let Ok(db) = api.storage() {
         let keys = patch_object
             .keys()
@@ -1535,6 +1536,7 @@ fn handle_tool(
             db.perm_user_set_group(uuid, group.id)
                 .map_err(storage_error)?;
             api.permissions().invalidate();
+            crate::modules::resync_command_trees_all(host, api);
             json!({
                 "ok": true,
                 "tool": tool,
@@ -1557,6 +1559,7 @@ fn handle_tool(
                     db.perm_user_set_node(uuid, &node, allowed)
                         .map_err(storage_error)?;
                     api.permissions().invalidate();
+                    crate::modules::resync_command_trees_all(host, api);
                     json!({
                         "ok": true,
                         "tool": tool,
@@ -1575,6 +1578,7 @@ fn handle_tool(
                     db.perm_group_set_node(group.id, &node, allowed)
                         .map_err(storage_error)?;
                     api.permissions().invalidate();
+                    crate::modules::resync_command_trees_all(host, api);
                     json!({
                         "ok": true,
                         "tool": tool,

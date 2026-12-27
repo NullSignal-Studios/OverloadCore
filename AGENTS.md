@@ -41,7 +41,11 @@
   Контейнеры логируются разницей `container_listing` при open/close (в API нет actor-post-write хука вставки).
 - `src/modules/display/` — Tab (`PlayerRef::tab_list` + `set_list_name`), sidebar (`set_sidebar`, `/sb`
   с алиасами, `/scoreboard` заменяет vanilla-корень), интерактивный чат (`Text`/`TextClick`/`TextHover`,
-  broadcast + отмена `server_chat` ради точного формата), плейсхолдеры и `/tab|display reload`.
+  broadcast + отмена `server_chat` ради точного формата), плейсхолдеры, посимвольные градиенты
+  `<g:#RRGGBB:#RRGGBB>…</g>`, метки `[pos]`/`[bal]`/`[item]`, `/tab|display reload`,
+  `player_commands_sent` (фильтр корней по правам/авторизации) и `tab_complete` (дома, варпы, игроки,
+  группы, `u:`/`t:`/`r:`). Resync дерева команд после login/register и мутаций прав —
+  `modules::resync_command_tree_for/all` (`player_resend_command_tree`).
 - `src/modules/ai_api/` — локальный loopback-only HTTP/1.1 Control Plane (`/api/v1/*`, bearer-токены
   и скоупы `read|investigate|config|actions`) в потоке `overload-ai-api`; запросы к `ServerHost`
   (status, PATCH конфига, tools) идут через очередь и исполняются в `on_tick`. `PATCH /config`

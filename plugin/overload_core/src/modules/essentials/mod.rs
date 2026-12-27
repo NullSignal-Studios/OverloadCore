@@ -145,13 +145,13 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("delwarp <name:word>"));
     event.commands.push(Command::new("warp <name:word>"));
     event.commands.push(Command::new("warps"));
-    event.commands.push(Command::new("tpa <player:word>"));
+    event.commands.push(Command::new("tpa <player:player>"));
     event.commands.push(Command::new("tpaccept"));
     event.commands.push(Command::new("tpdeny"));
     // Vanilla already has /msg, /w and /tell; `replace_vanilla_commands` hands these roots to us.
-    event.commands.push(Command::new("msg <player:word> <text:text>"));
-    event.commands.push(Command::new("w <player:word> <text:text>"));
-    event.commands.push(Command::new("tell <player:word> <text:text>"));
+    event.commands.push(Command::new("msg <player:player> <text:text>"));
+    event.commands.push(Command::new("w <player:player> <text:text>"));
+    event.commands.push(Command::new("tell <player:player> <text:text>"));
 }
 
 fn word_arg<'a>(invocation: &'a CommandInvocation, name: &str) -> Option<&'a str> {
@@ -163,6 +163,29 @@ fn word_arg<'a>(invocation: &'a CommandInvocation, name: &str) -> Option<&'a str
             CommandArgumentValue::String(value) => Some(value.as_str()),
             _ => None,
         })
+}
+
+fn player_target_arg(
+    host: &dyn ServerHost,
+    api: &OverloadAPI,
+    invocation: &CommandInvocation,
+    name: &str,
+) -> Option<(u128, String)> {
+    let argument = invocation.arguments.iter().find(|argument| argument.name == name)?;
+    match &argument.value {
+        CommandArgumentValue::Player(player) => {
+            let uuid = player.uuid();
+            let resolved = api
+                .sessions()
+                .get(uuid)
+                .map(|session| session.name)
+                .or_else(|| player.name(host))
+                .unwrap_or_else(|| format!("{uuid:032x}"));
+            Some((uuid, resolved))
+        }
+        CommandArgumentValue::String(value) => api.resolve_player(host, value),
+        _ => None,
+    }
 }
 
 fn green(message: impl Into<String>) -> Text {
@@ -665,11 +688,9 @@ fn cmd_tpa(
     if !api.has_permission(from_uuid, PERM_TPA) {
         return denied(PERM_TPA);
     }
-    let Some(target_name) = word_arg(invocation, "player") else {
+    let Some((target_uuid, resolved_target)) = player_target_arg(host, api, invocation, "player")
+    else {
         return vec![plain("Использование: /tpa <player>")];
-    };
-    let Some((target_uuid, resolved_target)) = api.resolve_player(host, target_name) else {
-        return vec![red(format!("Игрок {target_name} не найден."))];
     };
     if target_uuid == from_uuid {
         return vec![red("Нельзя телепортироваться к самому себе.")];
@@ -824,14 +845,12 @@ fn cmd_msg(
     if !api.has_permission(sender_uuid, PERM_MSG) {
         return denied(PERM_MSG);
     }
-    let (Some(target_name), Some(text)) = (
-        word_arg(invocation, "player"),
-        word_arg(invocation, "text"),
-    ) else {
+    let Some(text) = word_arg(invocation, "text") else {
         return vec![plain("Использование: /msg <player> <text>")];
     };
-    let Some((target_uuid, resolved_target)) = api.resolve_player(host, target_name) else {
-        return vec![red(format!("Игрок {target_name} не найден."))];
+    let Some((target_uuid, resolved_target)) = player_target_arg(host, api, invocation, "player")
+    else {
+        return vec![plain("Использование: /msg <player> <text>")];
     };
     if !is_authenticated(api, target_uuid) || host.player(target_uuid).is_none() {
         return vec![red(format!(

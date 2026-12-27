@@ -12,9 +12,10 @@ use std::{
 };
 
 use mod_api::{
-    Command, CommandSource, Flow, RegisterCommandsEvent, RunModCommandEvent, ServerChatEvent,
-    ServerHost, Sidebar, SidebarLine, Text, TextHover,
-    text::{TextClick, TextStyle},
+    Command, CommandSource, Flow, PlayerCommandsSentEvent, RegisterCommandsEvent,
+    RunModCommandEvent, ServerChatEvent, ServerHost, Sidebar, SidebarLine, Suggestion,
+    TabCompleteEvent, Text, TextHover,
+    text::{TextClick, TextContent, TextStyle},
 };
 
 use crate::{
@@ -337,6 +338,156 @@ fn parse_legacy(input: &str) -> Text {
     out
 }
 
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let raw = raw.strip_prefix('#')?;
+    if raw.len() != 6 || !raw.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((
+        u8::from_str_radix(&raw[0..2], 16).ok()?,
+        u8::from_str_radix(&raw[2..4], 16).ok()?,
+        u8::from_str_radix(&raw[4..6], 16).ok()?,
+    ))
+}
+
+/// Parses `<g:#RRGGBB:#RRGGBB>` starting at `start`; returns both endpoint colours and the tag
+/// length in characters.
+fn parse_gradient_open(chars: &[char], start: usize) -> Option<((u8, u8, u8), (u8, u8, u8), usize)> {
+    if start + 4 > chars.len() {
+        return None;
+    }
+    let prefix: String = chars[start..start + 4].iter().collect();
+    if !prefix.eq_ignore_ascii_case("<g:#") {
+        return None;
+    }
+    let mut index = start + 4;
+    let mut first = String::from("#");
+    for _ in 0..6 {
+        let ch = *chars.get(index)?;
+        if !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        first.push(ch);
+        index += 1;
+    }
+    if *chars.get(index)? != ':' {
+        return None;
+    }
+    index += 1;
+    if *chars.get(index)? != '#' {
+        return None;
+    }
+    index += 1;
+    let mut second = String::from("#");
+    for _ in 0..6 {
+        let ch = *chars.get(index)?;
+        if !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        second.push(ch);
+        index += 1;
+    }
+    if *chars.get(index)? != '>' {
+        return None;
+    }
+    index += 1;
+    Some((
+        parse_hex_rgb(&first)?,
+        parse_hex_rgb(&second)?,
+        index - start,
+    ))
+}
+
+fn find_gradient_close(chars: &[char], from: usize) -> Option<usize> {
+    if chars.len() < 4 {
+        return None;
+    }
+    let mut index = from;
+    while index + 4 <= chars.len() {
+        if chars[index] == '<'
+            && chars[index + 1] == '/'
+            && chars[index + 2].eq_ignore_ascii_case(&'g')
+            && chars[index + 3] == '>'
+        {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn gradient_color(start: (u8, u8, u8), end: (u8, u8, u8), index: usize, total: usize) -> String {
+    let factor = if total <= 1 {
+        0.0
+    } else {
+        index as f64 / (total - 1) as f64
+    };
+    let mix = |a: u8, b: u8| -> u8 {
+        (f64::from(a) + (f64::from(b) - f64::from(a)) * factor).round() as u8
+    };
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        mix(start.0, end.0),
+        mix(start.1, end.1),
+        mix(start.2, end.2)
+    )
+}
+
+fn count_gradient_chars(text: &Text) -> usize {
+    let own = match &text.content {
+        TextContent::Literal(value) => value.chars().filter(|ch| *ch != '\n').count(),
+        _ => 0,
+    };
+    own + text.children.iter().map(count_gradient_chars).sum::<usize>()
+}
+
+fn recolor_gradient(
+    mut node: Text,
+    start: (u8, u8, u8),
+    end: (u8, u8, u8),
+    cursor: &mut usize,
+    total: usize,
+) -> Text {
+    let own_literal = match &node.content {
+        TextContent::Literal(value) => Some(value.clone()),
+        _ => None,
+    };
+    let mut children = Vec::new();
+    if let Some(literal) = own_literal {
+        node.content = TextContent::Literal(String::new());
+        let base_style = node.style.clone();
+        for ch in literal.chars() {
+            if ch == '\n' {
+                children.push(Text::literal("\n"));
+                continue;
+            }
+            let mut style = base_style.clone();
+            style.color = Some(gradient_color(start, end, *cursor, total));
+            *cursor += 1;
+            children.push(Text::literal(ch.to_string()).with_style(style));
+        }
+    }
+    for child in node.children {
+        children.push(recolor_gradient(child, start, end, cursor, total));
+    }
+    node.children = children;
+    node
+}
+
+/// Recolours every visible character of an already rendered component tree with a per-character
+/// gradient, preserving styles, click and hover metadata.
+fn gradientize_text(text: Text, start: (u8, u8, u8), end: (u8, u8, u8)) -> Text {
+    let total = count_gradient_chars(&text);
+    let mut cursor = 0usize;
+    recolor_gradient(text, start, end, &mut cursor, total)
+}
+
+fn style_with_color(base: &TextStyle, color: &str) -> TextStyle {
+    let mut style = base.clone();
+    style.color = Some(color.to_owned());
+    style
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RenderMode {
     Tab,
@@ -375,44 +526,61 @@ fn emit_clickable_player(out: &mut Text, style: &TextStyle, ctx: &PlayerContext)
 }
 
 fn emit_coordinates(out: &mut Text, style: &TextStyle, ctx: &PlayerContext) {
-    let mut style = style.clone();
-    style.click = Some(TextClick::CopyToClipboard(format!(
-        "{} {} {}",
-        ctx.x, ctx.y, ctx.z
-    )));
-    style.hover = Some(TextHover::Text(Box::new(parse_legacy(&format!(
-        "&7Координаты: &f{}, {}, {}\n&7Мир: &f{}\n&8Нажмите, чтобы скопировать",
-        ctx.x, ctx.y, ctx.z, ctx.world_full
-    )))));
+    let click = TextClick::CopyToClipboard(format!("{} {} {}", ctx.x, ctx.y, ctx.z));
+    let hover = TextHover::Text(Box::new(parse_legacy(&format!(
+        "&7Мир: &f{}\n&8Кликните, чтобы скопировать",
+        ctx.world_full
+    ))));
+    let mut bracket = style_with_color(style, "#6B7280");
+    bracket.click = Some(click.clone());
+    bracket.hover = Some(hover.clone());
+    let mut accent = style_with_color(style, "#38BDF8");
+    accent.click = Some(click);
+    accent.hover = Some(hover);
+    push_styled(out, "[", &bracket);
     push_styled(
         out,
-        &format!("({}, {}, {}, {})", ctx.x, ctx.y, ctx.z, ctx.world),
-        &style,
+        &format!("⌖ {}, {}, {}", ctx.x, ctx.y, ctx.z),
+        &accent,
     );
+    push_styled(out, "]", &bracket);
+}
+
+fn emit_balance(out: &mut Text, style: &TextStyle, ctx: &PlayerContext) {
+    let bracket = style_with_color(style, "#6B7280");
+    let value = style_with_color(style, "#FBBF24");
+    push_styled(out, "[", &bracket);
+    push_styled(out, &ctx.balance, &value);
+    push_styled(out, "]", &bracket);
 }
 
 fn emit_item(out: &mut Text, style: &TextStyle, ctx: &PlayerContext) {
+    let bracket = style_with_color(style, "#6B7280");
     match &ctx.held {
         Some(held) => {
-            let mut style = style.clone();
-            style.hover = Some(TextHover::Item {
+            let hover = TextHover::Item {
                 id: held.id.clone(),
                 count: held.count,
                 components: None,
-            });
-            let text = if held.count > 1 {
-                format!("{} x{}", held.name, held.count)
-            } else {
-                held.name.clone()
             };
-            push_styled(out, &text, &style);
+            let mut name_style = style_with_color(style, "#E5E7EB");
+            name_style.hover = Some(hover.clone());
+            let mut count_style = style_with_color(style, "#9CA3AF");
+            count_style.hover = Some(hover);
+            push_styled(out, "[", &bracket);
+            push_styled(out, &held.name, &name_style);
+            push_styled(out, " ", &name_style);
+            push_styled(out, &format!("x{}", held.count), &count_style);
+            push_styled(out, "]", &bracket);
         }
         None => {
-            let mut style = style.clone();
-            style.hover = Some(TextHover::Text(Box::new(parse_legacy(
+            let mut empty_style = style_with_color(style, "#9CA3AF");
+            empty_style.hover = Some(TextHover::Text(Box::new(parse_legacy(
                 "&7В основной руке ничего нет",
             ))));
-            push_styled(out, "пустая рука", &style);
+            push_styled(out, "[", &bracket);
+            push_styled(out, "пустая рука", &empty_style);
+            push_styled(out, "]", &bracket);
         }
     }
 }
@@ -445,7 +613,7 @@ fn emit_chat_message(
                     buf.clear();
                     match token.as_str() {
                         "[pos]" | "[coords]" => emit_coordinates(out, &style, ctx),
-                        "[bal]" => push_styled(out, &ctx.balance, &style),
+                        "[bal]" => emit_balance(out, &style, ctx),
                         "[item]" => emit_item(out, &style, ctx),
                         _ => {}
                     }
@@ -475,6 +643,23 @@ fn render_template(template: &str, ctx: &PlayerContext, mode: RenderMode) -> Tex
             if chars[i] == ' ' {
                 i += 1;
                 continue;
+            }
+        }
+        if chars[i] == '<' {
+            if let Some((gradient_start, gradient_end, tag_len)) =
+                parse_gradient_open(&chars, i)
+            {
+                let inner_start = i + tag_len;
+                if let Some(close_start) = find_gradient_close(&chars, inner_start) {
+                    append_legacy(&literal, &mut style, &mut out);
+                    literal.clear();
+                    let inner: String = chars[inner_start..close_start].iter().collect();
+                    let rendered = render_template(&inner, ctx, mode);
+                    out.children
+                        .push(gradientize_text(rendered, gradient_start, gradient_end));
+                    i = close_start + 4;
+                    continue;
+                }
             }
         }
         if chars[i] == '%' {
@@ -703,6 +888,217 @@ pub fn on_chat(
     let _ = host.messages().broadcast(formatted);
     event.cancelled = true;
     Flow::Cancel
+}
+
+// --- command tree filtering and completions ------------------------------------------------
+
+/// Hides admin-only roots from players without the matching OverloadCore permission, and limits
+/// unauthenticated players to auth commands. Tree resyncs after `/login` and permission
+/// mutations are triggered by the auth and perms modules.
+pub fn on_player_commands_sent(api: &OverloadAPI, event: &mut PlayerCommandsSentEvent<'_>) {
+    let uuid = event.player;
+    if api.sessions().get(uuid).is_some_and(|session| !session.authenticated) {
+        event.names.retain(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "register" | "reg" | "login" | "l" | "changepass" | "cp"
+            )
+        });
+        return;
+    }
+    event.names.retain(|name| match name.to_ascii_lowercase().as_str() {
+        "perm" => api.has_permission(uuid, "overload.perm.admin"),
+        "eco" => api.has_permission(uuid, "overload.economy.admin"),
+        "co" => {
+            api.has_permission(uuid, "overload.protect.admin")
+                || api.has_permission(uuid, "overload.protect.inspect")
+                || api.has_permission(uuid, "overload.protect.lookup")
+                || api.has_permission(uuid, "overload.protect.rollback")
+        }
+        "display" | "tab" => api.has_permission(uuid, "overload.display.admin"),
+        "setspawn" => api.has_permission(uuid, "overload.essentials.setspawn"),
+        "setwarp" | "delwarp" => api.has_permission(uuid, "overload.essentials.warp.admin"),
+        _ => true,
+    });
+}
+
+fn add_completion(
+    event: &mut TabCompleteEvent<'_>,
+    range: (usize, usize),
+    text: String,
+    tooltip: &str,
+) {
+    if text.is_empty()
+        || event
+            .suggestions
+            .iter()
+            .any(|suggestion| suggestion.text.eq_ignore_ascii_case(&text))
+    {
+        return;
+    }
+    let mut suggestion = Suggestion::new(range, text);
+    suggestion.tooltip = Some(tooltip.to_owned());
+    event.suggestions.push(suggestion);
+}
+
+fn online_player_names(api: &OverloadAPI, exclude: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = api
+        .sessions()
+        .all()
+        .into_iter()
+        .map(|session| session.name)
+        .filter(|name| exclude.is_none_or(|excluded| !name.eq_ignore_ascii_case(excluded)))
+        .collect();
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    names
+}
+
+/// Server-side completion for custom word/query arguments (online players, homes, warps, groups
+/// and `/co` query prefixes), so mobile and desktop clients get useful suggestions even where
+/// Brigadier has no built-in parser. Suggestions carry a tooltip (the API has no command
+/// description field; the registered usage string remains the command summary).
+pub fn on_tab_complete(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut TabCompleteEvent<'_>) {
+    let _ = host;
+    let uuid = event.player;
+    if !api.is_authenticated(uuid) {
+        return;
+    }
+    let command = event.command.to_owned();
+    let len = command.len();
+    let end = event.range[1].min(len);
+    if !command.is_char_boundary(end) {
+        return;
+    }
+    // Greedy `text` arguments report the whole tail as their range; narrow completion replacement
+    // to the token under the cursor so prefix words are kept by the client's range merge.
+    let token_start = command[..end]
+        .rfind(char::is_whitespace)
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let range = (token_start, end);
+    let partial = command[token_start..end].to_owned();
+    let partial_lower = partial.to_ascii_lowercase();
+    let before = &command[..token_start];
+    let context: Vec<String> = before
+        .split_whitespace()
+        .map(|token| token.trim_start_matches('/').to_ascii_lowercase())
+        .collect();
+    let root = context.first().map(String::as_str);
+    let self_name = api.sessions().get(uuid).map(|session| session.name);
+    let mut candidates: Vec<(String, &'static str)> = Vec::new();
+    let mut prefix_candidates = |items: Vec<String>, tooltip: &'static str, filter: bool| {
+        for item in items {
+            if !filter || partial_lower.is_empty() || item.to_ascii_lowercase().starts_with(&partial_lower) {
+                candidates.push((item, tooltip));
+            }
+        }
+    };
+
+    match (root, context.len()) {
+        (Some("home"), 1) | (Some("delhome"), 1) => {
+            if let Ok(db) = api.storage() {
+                if let Ok(homes) = db.essentials_homes(uuid) {
+                    prefix_candidates(
+                        homes.into_iter().map(|home| home.name).collect(),
+                        "Дом",
+                        true,
+                    );
+                }
+            }
+        }
+        (Some("warp"), 1) | (Some("delwarp"), 1) => {
+            if let Ok(db) = api.storage() {
+                if let Ok(warps) = db.essentials_warps() {
+                    prefix_candidates(
+                        warps.into_iter().map(|warp| warp.name).collect(),
+                        "Варп",
+                        true,
+                    );
+                }
+            }
+        }
+        (Some("bal" | "balance"), 1) => {
+            prefix_candidates(online_player_names(api, None), "Игрок", true);
+        }
+        (Some("pay" | "tpa" | "msg" | "w" | "tell"), 1) => {
+            prefix_candidates(
+                online_player_names(api, self_name.as_deref()),
+                "Игрок",
+                true,
+            );
+        }
+        (Some("eco"), 2) if matches!(context[1].as_str(), "give" | "take" | "set") => {
+            prefix_candidates(online_player_names(api, None), "Игрок", true);
+        }
+        (Some("perm"), 2) if matches!(context[1].as_str(), "user" | "check") => {
+            prefix_candidates(online_player_names(api, None), "Игрок", true);
+        }
+        (Some("perm"), 2) if context[1] == "group" => {
+            if let Ok(db) = api.storage() {
+                if let Ok(groups) = db.perm_groups() {
+                    prefix_candidates(
+                        groups.into_iter().map(|group| group.name).collect(),
+                        "Группа",
+                        true,
+                    );
+                }
+            }
+        }
+        (Some("perm"), 4) if context[1] == "user" && context[3] == "setgroup" => {
+            if let Ok(db) = api.storage() {
+                if let Ok(groups) = db.perm_groups() {
+                    prefix_candidates(
+                        groups.into_iter().map(|group| group.name).collect(),
+                        "Группа",
+                        true,
+                    );
+                }
+            }
+        }
+        (Some("co"), count) if count >= 2
+            && matches!(context[1].as_str(), "lookup" | "rollback" | "restore") =>
+        {
+            let players = online_player_names(api, None);
+            if partial_lower.starts_with("u:") {
+                prefix_candidates(
+                    players.into_iter().map(|name| format!("u:{name}")).collect(),
+                    "Игрок",
+                    true,
+                );
+            } else if partial_lower.starts_with("t:") || partial_lower.is_empty() {
+                let times: Vec<String> = ["10m", "30m", "1h", "6h", "1d", "2d"]
+                    .into_iter()
+                    .map(|value| format!("t:{value}"))
+                    .collect();
+                prefix_candidates(times, "Период", true);
+                if partial_lower.is_empty() {
+                    prefix_candidates(
+                        players
+                            .into_iter()
+                            .take(8)
+                            .map(|name| format!("u:{name}"))
+                            .collect(),
+                        "Игрок",
+                        false,
+                    );
+                }
+            } else if partial_lower.starts_with("r:") || partial_lower.is_empty() {
+                prefix_candidates(
+                    ["5", "10", "25", "50"]
+                        .into_iter()
+                        .map(|value| format!("r:{value}"))
+                        .collect(),
+                    "Радиус",
+                    true,
+                );
+            }
+        }
+        _ => {}
+    }
+    for (text, tooltip) in candidates.into_iter().take(40) {
+        add_completion(event, range, text, tooltip);
+    }
 }
 
 // --- commands ------------------------------------------------------------------------------
