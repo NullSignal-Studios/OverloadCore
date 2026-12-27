@@ -797,7 +797,7 @@ fn cmd_sb(host: &mut dyn ServerHost, api: &OverloadAPI, source: &CommandSource) 
     }
 }
 
-fn apply_reloaded_config(
+pub(crate) fn apply_reloaded_config(
     host: &mut dyn ServerHost,
     api: &OverloadAPI,
     config: DisplayConfig,
@@ -867,5 +867,36 @@ fn cmd_reload(
                 "Не удалось перечитать config/overload_core/config.toml: {error}. Прежние шаблоны сохранены."
             ))]
         }
+    }
+}
+
+/// Applies an already validated display config from the `ai_api` config PATCH hot reload.
+pub(crate) fn apply_config_for_api(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    config: DisplayConfig,
+) -> String {
+    apply_reloaded_config(host, api, config)
+        .into_iter()
+        .map(|line| line.plain())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Re-reads `config.toml` and applies its `[display]` section for `/api/v1/tools/display_reload`.
+pub(crate) fn reload_from_api(host: &mut dyn ServerHost, api: &OverloadAPI) -> Result<String, String> {
+    match crate::core::config::load_or_create(host) {
+        LoadResult::Loaded(config) => Ok(apply_config_for_api(host, api, config.display)),
+        LoadResult::Created {
+            config,
+            write_error,
+        } => {
+            let mut message = apply_config_for_api(host, api, config.display);
+            if let Some(error) = write_error {
+                message.push_str(&format!(" (write failed: {error})"));
+            }
+            Ok(message)
+        }
+        LoadResult::Fallback { error, .. } => Err(error),
     }
 }

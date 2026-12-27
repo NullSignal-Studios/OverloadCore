@@ -378,6 +378,7 @@ dependencies = [
  "horizon-mod-api",
  "rusqlite",
  "serde",
+ "serde_json",
  "toml",
 ]
 

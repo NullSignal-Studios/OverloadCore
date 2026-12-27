@@ -64,6 +64,11 @@ impl OverloadRuntime {
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = config;
     }
 
+    /// Replaces the live config snapshot after a validated hot reload (`ai_api` PATCH).
+    pub fn replace_config(&self, config: OverloadConfig) {
+        self.set_config(config);
+    }
+
     /// Loads the config, opens SQLite, enables modules and announces server start.
     pub fn start(&self, host: &mut dyn ServerHost, dedicated: bool) {
         let logger = self.api.logger();

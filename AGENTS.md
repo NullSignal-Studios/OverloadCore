@@ -42,6 +42,12 @@
 - `src/modules/display/` — Tab (`PlayerRef::tab_list` + `set_list_name`), sidebar (`set_sidebar`, `/sb`
   с алиасами, `/scoreboard` заменяет vanilla-корень), интерактивный чат (`Text`/`TextClick`/`TextHover`,
   broadcast + отмена `server_chat` ради точного формата), плейсхолдеры и `/tab|display reload`.
+- `src/modules/ai_api/` — локальный loopback-only HTTP/1.1 Control Plane (`/api/v1/*`, bearer-токены
+  и скоупы `read|investigate|config|actions`) в потоке `overload-ai-api`; запросы к `ServerHost`
+  (status, PATCH конфига, tools) идут через очередь и исполняются в `on_tick`. `PATCH /config`
+  валидирует JSON, сохраняет `config.toml` без изменения `ai_api.tokens` и делает reload модулей.
+- `tools/overload-mcp/overload_mcp.py` — standalone Python MCP stdio-мост к `ai_api` (env
+  `OVERLOAD_API_URL`, `OVERLOAD_API_TOKEN`), без внешних зависимостей.
 - `test-server/` — локальный раннер Horizon Server 26.4.1 (`bind = ""`, порт 25565 для loopback и LAN).
 - Horizon сам добавляет `[mod_id] ` к `console_log`; `Logger` не должен добавлять префикс повторно.
 

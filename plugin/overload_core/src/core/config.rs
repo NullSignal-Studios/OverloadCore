@@ -25,6 +25,7 @@ pub struct OverloadConfig {
     pub protect: ProtectConfig,
     pub display: DisplayConfig,
     pub economy: EconomyConfig,
+    pub ai_api: AiApiConfig,
 }
 
 impl Default for OverloadConfig {
@@ -39,6 +40,49 @@ impl Default for OverloadConfig {
             protect: ProtectConfig::default(),
             display: DisplayConfig::default(),
             economy: EconomyConfig::default(),
+            ai_api: AiApiConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiApiConfig {
+    /// Local HTTP control plane; disabled by default.
+    pub enabled: bool,
+    /// Loopback listen address. Non-loopback binds are refused.
+    pub bind: String,
+    /// Upper bound for `limit` in log/investigate queries.
+    pub max_limit: usize,
+    /// Bearer tokens with granular scopes (`read`, `investigate`, `config`, `actions`).
+    pub tokens: Vec<AiApiTokenConfig>,
+}
+
+impl Default for AiApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: "127.0.0.1:8787".into(),
+            max_limit: 200,
+            tokens: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiApiTokenConfig {
+    pub name: String,
+    pub token: String,
+    pub scopes: Vec<String>,
+}
+
+impl Default for AiApiTokenConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            token: String::new(),
+            scopes: Vec::new(),
         }
     }
 }

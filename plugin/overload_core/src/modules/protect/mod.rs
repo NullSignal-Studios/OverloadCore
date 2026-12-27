@@ -739,7 +739,7 @@ fn player_uuid(source: &CommandSource) -> Option<u128> {
     }
 }
 
-fn parse_duration_secs(raw: &str) -> Result<u64, String> {
+pub(crate) fn parse_duration_secs(raw: &str) -> Result<u64, String> {
     let text = raw.trim();
     if text.is_empty() {
         return Err("Укажите время, например t:10m, t:1h или t:2d.".into());
@@ -1051,4 +1051,98 @@ fn cmd_history(
         lines.push(yellow(format!("Первая пропущенная запись: {error}.")));
     }
     lines
+}
+
+/// Outcome of a programmatic rollback/restore through the Control Plane API.
+#[derive(Clone, Debug)]
+pub struct HistoryResult {
+    pub matched: usize,
+    pub applied: usize,
+    pub skipped: usize,
+    pub marked: usize,
+}
+
+/// Programmatic `/co rollback` / `/co restore` used by `ai_api` tools. Runs on the server thread
+/// (needs `ServerHost` for block writes), flushes queued protect records first and marks only
+/// records whose world write succeeded (or already matched the target state).
+pub fn history_from_api(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    actor: Option<&str>,
+    since_secs: u64,
+    center: Option<(i32, i32, i32)>,
+    radius: Option<i32>,
+    dimension: Option<String>,
+    restore: bool,
+) -> Result<HistoryResult, String> {
+    let (default_radius, max_radius) = {
+        let state = state();
+        (state.default_radius, state.max_radius)
+    };
+    let max_radius = max_radius.max(1);
+    let default_radius = default_radius.clamp(1, max_radius);
+    let radius = if center.is_some() {
+        Some(radius.unwrap_or(default_radius).clamp(0, max_radius))
+    } else {
+        None
+    };
+    let since_ts = now_ts().saturating_sub(i64::try_from(since_secs).unwrap_or(i64::MAX / 2));
+    let filter = CoFilter {
+        actor: actor
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+            .map(str::to_owned),
+        since_ts: Some(since_ts),
+        dimension: dimension
+            .map(|dim| dim.trim().to_owned())
+            .filter(|dim| !dim.is_empty()),
+        center: if radius.is_some() { center } else { None },
+        radius,
+        actions: BLOCK_ACTIONS.iter().map(|action| (*action).to_owned()).collect(),
+        rolled_back: Some(restore),
+    };
+    flush_now();
+    let db = api.storage().map_err(|error| error.to_string())?;
+    let rows = db
+        .co_query(&filter, !restore, HISTORY_LIMIT)
+        .map_err(|error| format!("co_logs query failed: {error}"))?;
+    if rows.is_empty() {
+        return Ok(HistoryResult {
+            matched: 0,
+            applied: 0,
+            skipped: 0,
+            marked: 0,
+        });
+    }
+    let mut applied_ids = Vec::new();
+    let mut applied = 0usize;
+    let mut skipped = 0usize;
+    for row in &rows {
+        let data = if restore {
+            row.new_data.as_deref()
+        } else {
+            row.old_data.as_deref()
+        };
+        let Some(data) = data else {
+            skipped += 1;
+            continue;
+        };
+        match apply_block_state(host, &row.dimension, [row.x, row.y, row.z], data) {
+            Ok(true) => {
+                applied += 1;
+                applied_ids.push(row.id);
+            }
+            Ok(false) => skipped += 1,
+            Err(_) => skipped += 1,
+        }
+    }
+    let marked = db
+        .co_set_rolled_back(&applied_ids, !restore)
+        .map_err(|error| format!("co_logs flag update failed: {error}"))?;
+    Ok(HistoryResult {
+        matched: rows.len(),
+        applied,
+        skipped,
+        marked,
+    })
 }

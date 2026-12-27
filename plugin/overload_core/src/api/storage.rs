@@ -224,6 +224,18 @@ pub struct CoLogRow {
     pub rolled_back: bool,
 }
 
+/// One stored `eco_transactions` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcoTransactionRow {
+    pub id: i64,
+    pub time: i64,
+    pub kind: String,
+    pub from_uuid: Option<u128>,
+    pub to_uuid: Option<u128>,
+    pub amount_cents: i64,
+    pub reason: String,
+}
+
 /// Filters shared by `/co lookup`, `/co rollback` and `/co restore`.
 #[derive(Clone, Debug, Default)]
 pub struct CoFilter {
@@ -872,6 +884,93 @@ impl Database {
             nodes.push(row.map_err(|e| db_error("read user node", e))?);
         }
         Ok(nodes)
+    }
+
+    /// Removes all explicitly assigned groups of a player (the implicit `default` stays).
+    pub fn perm_user_clear_groups(&self, uuid: u128) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM perm_user_groups WHERE player_uuid = ?1",
+            params![uuid_key(uuid)],
+        )
+        .map_err(|e| db_error("clear user groups", e))
+    }
+
+    /// Economy transactions for one player (either side) or all players, newest first.
+    pub fn eco_transactions(
+        &self,
+        uuid: Option<u128>,
+        since_ts: i64,
+        limit: u32,
+    ) -> Result<Vec<EcoTransactionRow>, StorageError> {
+        let conn = self.lock()?;
+        let limit = i64::from(limit.max(1));
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<EcoTransactionRow> {
+            let from: Option<String> = row.get(3)?;
+            let to: Option<String> = row.get(4)?;
+            Ok(EcoTransactionRow {
+                id: row.get(0)?,
+                time: row.get(1)?,
+                kind: row.get(2)?,
+                from_uuid: from.and_then(|text| u128::from_str_radix(&text, 16).ok()),
+                to_uuid: to.and_then(|text| u128::from_str_radix(&text, 16).ok()),
+                amount_cents: row.get(5)?,
+                reason: row.get(6)?,
+            })
+        };
+        let rows = if let Some(uuid) = uuid {
+            let key = uuid_key(uuid);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, time, kind, from_uuid, to_uuid, amount_cents, reason
+                     FROM eco_transactions
+                     WHERE time >= ?1 AND (from_uuid = ?2 OR to_uuid = ?2)
+                     ORDER BY time DESC, id DESC LIMIT ?3",
+                )
+                .map_err(|e| db_error("prepare eco transactions", e))?;
+            let mapped = stmt
+                .query_map(params![since_ts, key, limit], map_row)
+                .map_err(|e| db_error("query eco transactions", e))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row.map_err(|e| db_error("read eco transaction", e))?);
+            }
+            out
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, time, kind, from_uuid, to_uuid, amount_cents, reason
+                     FROM eco_transactions
+                     WHERE time >= ?1
+                     ORDER BY time DESC, id DESC LIMIT ?2",
+                )
+                .map_err(|e| db_error("prepare eco transactions", e))?;
+            let mapped = stmt
+                .query_map(params![since_ts, limit], map_row)
+                .map_err(|e| db_error("query eco transactions", e))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row.map_err(|e| db_error("read eco transaction", e))?);
+            }
+            out
+        };
+        Ok(rows)
+    }
+
+    /// Unix timestamp of the newest successful login in `audit_log`, if recorded.
+    pub fn last_login(&self, uuid: u128, name: &str) -> Result<Option<i64>, StorageError> {
+        let conn = self.lock()?;
+        let detail_prefix = format!("uuid={}%", uuid_key(uuid));
+        conn.query_row(
+            "SELECT time FROM audit_log
+             WHERE kind = 'auth_login'
+               AND (player = ?1 COLLATE NOCASE OR detail LIKE ?2)
+             ORDER BY id DESC LIMIT 1",
+            params![name, detail_prefix],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| db_error("read last login", e))
     }
 
     pub fn eco_balance(&self, uuid: u128) -> Result<i64, StorageError> {

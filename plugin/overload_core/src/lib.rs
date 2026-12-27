@@ -30,7 +30,7 @@ use crate::{
 
 static RUNTIME: OnceLock<OverloadRuntime> = OnceLock::new();
 
-fn runtime() -> Option<&'static OverloadRuntime> {
+pub(crate) fn runtime() -> Option<&'static OverloadRuntime> {
     RUNTIME.get()
 }
 
@@ -43,6 +43,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::essentials::ESSENTIALS,
             &crate::modules::protect::PROTECT,
             &crate::modules::display::DISPLAY,
+            &crate::modules::ai_api::AI_API,
             &crate::modules::antibot::ANTIBOT,
             &crate::modules::antigrief::ANTIGRIEF,
         ];

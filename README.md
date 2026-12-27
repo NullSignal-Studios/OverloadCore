@@ -1,11 +1,11 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и восемь модулей: `auth` (регистрация/вход), `perms` (группы и права),
+Ядро с реестром модулей и девять модулей: `auth` (регистрация/вход), `perms` (группы и права),
 `economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
 `protect` (асинхронный блок-лог, поиск, откат и восстановление), `display` (Tab, sidebar и
-интерактивный чат), `antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и
-кликов).
+интерактивный чат), `ai_api` (локальный Control Plane и MCP stdio-мост), `antibot` (лимиты
+подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -184,6 +184,39 @@
   количество без полного component patch (`components = None`). Hover/click и hex-цвета
   поддерживаются `TextStyle`/`TextClick`/`TextHover` нативно.
 
+### `ai_api` — локальный Control Plane для ИИ-агентов
+- **Транспорт:** лёгкий HTTP/1.1 сервер на `std::net::TcpListener` в фоновом потоке
+  `overload-ai-api` (без веб-фреймворков, только `std` + `serde_json`). Слушает **только loopback**
+  (`127.0.0.1:8787` по умолчанию; не-loopback `bind` отклоняется при старте). Включён по умолчанию
+  выключенным: `[ai_api] enabled = false`.
+- **Авторизация:** каждый `/api/v1/*` требует `Authorization: Bearer <token>` из
+  `[[ai_api.tokens]]`; нет/неверный токен → `401 Unauthorized`, не хватает скоупа →
+  `403 Forbidden`. Скоупы: `read`, `investigate`, `config`, `actions`.
+- **Эндпоинты:**
+  - `read`: `GET /api/v1/schema` (машиночитаемое описание эндпоинтов, инструментов и всех секций/ключей
+    `config.toml`), `GET /api/v1/status` (версия, аптайм, включённые модули, TPS, онлайн-игроки с
+    `name`/`uuid`/`dimension`), `GET /api/v1/players/<name>` (UUID, группа, префикс, `balance_cents`,
+    `balance` через `OverloadAPI::format_balance`, последняя позиция, дома, последнее время входа),
+    `GET /api/v1/config` (все секции; `ai_api.tokens[*].token` маскируются как `***`);
+  - `investigate`: `GET /api/v1/logs/protect?u=&since=&r=&x=&y=&z=&dim=&limit=`,
+    `GET /api/v1/logs/economy?u=&since=&limit=`,
+    `GET /api/v1/investigate?u=&since=&limit=` (профиль + `co_logs` + `eco_transactions` + общая
+    хронологическая лента `timeline` с `ts`/`source`/`summary`/`details`); `since` — `30s`, `10m`,
+    `1h`, `2d`, `1w`, `limit` ограничивается `max_limit` (200);
+  - `config`: `PATCH /api/v1/config` с JSON-объектом вида `{"essentials":{"max_homes":5}}` —
+    валидирует ключи и типы, сохраняет `config.toml`, **не меняя `ai_api` и его токены**, обновляет
+    runtime-конфиг и делает горячий reload модулей (display применяет шаблоны сразу);
+  - `actions`: `POST /api/v1/tools/<tool>` — `perm_set_group`, `perm_set_node`, `eco_give`, `eco_take`,
+    `eco_set`, `protect_rollback`, `protect_restore`, `player_message`, `display_reload`.
+- **Потокобезопасность:** HTTP-поток не трогает `ServerHost`; запросы, которым нужен серверный поток
+  (status, PATCH конфига, инструменты), ставятся в очередь и исполняются в `on_tick` с таймаутом
+  ответа 3 с. Все действия и PATCH пишутся в `audit_log` (`ai_api_tool`, `ai_api_config_patch`).
+- **MCP stdio-мост:** `tools/overload-mcp/overload_mcp.py` — standalone Python-скрипт без внешних
+  зависимостей (JSON-RPC 2.0 `initialize`, `tools/list`, `tools/call`), берёт `OVERLOAD_API_URL` и
+  `OVERLOAD_API_TOKEN` из env и отдаёт инструменты `status`, `player_info`, `get_config`,
+  `update_config`, `lookup_protect`, `lookup_economy`, `investigate_player`, `call_tool`. Примеры для
+  OpenCode/Cursor и подключения через SSH — в `tools/overload-mcp/README.md`.
+
 ### `antibot` — защита от ботов и флуда подключениями
 - Лимит принятых подключений с IP: 20 за 60 с; превышение — временная блокировка IP на 600 с.
 - Лимит одновременных сессий с одного IP: 3 (отказ на `player_login_start` с причиной).
@@ -237,8 +270,11 @@ OverloadCore/
 │           ├── essentials/mod.rs спавн, дома, варпы, tpa, /msg и префиксы чата
 │           ├── protect/mod.rs    асинхронный блок-лог, /co i|lookup|rollback|restore
 │           ├── display/mod.rs    Tab, sidebar, интерактивный чат, /sb и /display reload
+│           ├── ai_api/mod.rs     локальный HTTP Control Plane /api/v1 и очередь серверных задач
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
+├── tools/
+│   └── overload-mcp/             MCP stdio-мост (overload_mcp.py) и README с примерами
 └── test-server/
     ├── server.toml              конфиг Horizon Server 26.4.1
     ├── eula.txt
@@ -331,6 +367,16 @@ chat_format = "%prefix% &f%player%&8: &f%message%"
 currency_name = "монет"         # валюта словами, если currency_symbol пустой
 currency_symbol = "$"           # символ валюты
 symbol_position = "prefix"      # "prefix" ($100.50) или "suffix" (100.50$)
+
+[ai_api]
+enabled = false                 # локальный Control Plane по умолчанию выключен
+bind = "127.0.0.1:8787"         # только loopback
+max_limit = 200                 # максимум limit для логов/расследований
+tokens = []                     # или [[ai_api.tokens]]:
+# [[ai_api.tokens]]
+# name = "readonly-investigator"
+# token = "change-me"
+# scopes = ["read", "investigate"]
 ```
 
 ## Сборка
@@ -533,7 +579,17 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
 - `economy` (валюта): при дефолтных `[economy]` (`currency_symbol = "$"`, `symbol_position = "prefix"`)
   `/bal` показал `$100.00`, `/eco give NoPerms 12.34` — `$12.34`, `/pay NoPerms 1.25` —
   `$1.25`/`$98.75`, `/baltop` — `$110.75`, `$98.75`, `$13.59`; sidebar и `%balance%` показывают
-  `$98.75`, а `[bal]` в чате — `$13.59`.
+  `$98.75`, а `[bal]` в чате — `$13.59`;
+- `ai_api` (временно включённый на `127.0.0.1:8787` с двумя тестовыми токенами): без токена — `401`;
+  токен `read+investigate` получил `200` на `/schema`, `/status`, `/players/PosTester`, `/config`
+  (оба токена в ответе замаскированы как `***`), `/logs/protect`, `/logs/economy`, `/investigate`
+  (профиль + 5 `co_logs` + 4 `eco_transactions` + `timeline`), но `403` на `PATCH /config` и
+  `POST /tools/eco_give`; полный токен `PATCH /config {"essentials":{"max_homes":5}}` получил `200`,
+  `max_homes = 5` появился в `GET /config` и `config.toml`, токены сохранились; `POST /tools/eco_give`
+  (`NoPerms`, `7.77`) вернул `balance_cents = 2136` / `$21.36` и изменил `eco_accounts` в SQLite;
+  также проверены `player_message`, `perm_set_node`, `protect_rollback`/`protect_restore` (7 записей);
+  MCP-мост по `stdio` прошёл `initialize`, `tools/list` (8 инструментов) и `tools/call` для `status`,
+  `player_info`, `get_config`, `lookup_economy`, `investigate_player`, `call_tool(eco_take/display_reload)`.
 
 ## Git и GitHub
 

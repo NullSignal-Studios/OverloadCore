@@ -85,7 +85,7 @@ fn yellow(message: impl Into<String>) -> Text {
 }
 
 /// Parses a decimal amount into integer cents without using floating point.
-fn parse_cents(raw: &str, allow_zero: bool) -> Result<i64, String> {
+pub(crate) fn parse_cents(raw: &str, allow_zero: bool) -> Result<i64, String> {
     let text = raw.trim();
     if text.is_empty() {
         return Err("Укажите сумму.".into());
