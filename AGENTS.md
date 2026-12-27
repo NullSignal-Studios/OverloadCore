@@ -32,7 +32,11 @@
   `default` (базовые пользовательские ноды essentials) и `admin` (`*`); `bootstrap_admins` в конфиге.
 - `src/modules/economy/` — целые центы, `BEGIN IMMEDIATE`-транзакции, команды `/bal /pay /eco /baltop`;
   секция `[economy]` (`currency_name`, `currency_symbol`, `symbol_position`) применяется в
-  `OverloadAPI::format_balance`, которую используют команды, `display` и будущий `ai_api`.
+  `OverloadAPI::format_balance`, которую используют команды, `display`, `shop` и `ai_api`.
+  `[economy.wealth_tax]` (по умолчанию `enabled = false`): раз в `interval_minutes` выбирает
+  старший превышенный порог `[[economy.wealth_tax.tiers]]`, списывает `percent` от баланса через
+  `OverloadAPI::withdraw(reason="wealth_tax")` (все счета из `eco_account_balances`, кроме
+  `exempt_permission`), пишет `audit_log` (`wealth_tax`) и лог.
 - `src/modules/essentials/` — спавн, дома, варпы, `/tpa`/`/tpaccept`/`/tpdeny`, `/msg` (корни `msg`/`w`/`tell`
   заменяют vanilla через `replace_vanilla_commands`) и префиксы чата из `get_prefix`.
 - `src/modules/protect/` — `co_logs`: хуки только кладут записи в `mpsc`-очередь, фоновый поток
@@ -50,10 +54,14 @@
   `menu_clicked`/`menu_closed`); движок не двигает предметы по клику, поэтому декоративные иконки
   защищены; `/menu` (алиас `/hub`), реестр `(uuid, window) -> MenuOwner`, хелперы иконок
   (`set_display`), rich-текста (`api::text::rich`) и планирования 36 слотов инвентаря.
-- `src/modules/shop/` — каталог `[shop]`/`[[shop.categories]]` в `config.toml`, GUI категорий и
-  товаров, ЛКМ/shift — покупка `buy_quantity`, ПКМ — продажа `sell_quantity`; `api.withdraw/deposit`
-  + `set_inventory_slot` внутри `host.transaction`; `eco_transactions` (`shop buy|sell ...`),
-  `/shop`, `/shop reload`.
+- `src/modules/shop/` — `mod.rs` (корень категорий, категории с пагинацией 45/стр., окно сделки
+  `TradeView`: центр-предмет с custom_name/lore, кнопки ±1/±16/±64, `Покупка ↔ Продажа`, `Продать всё`/
+  `Купить максимум`, `Назад`, `Подтвердить`; обновление через `menu_set_items`; `tax_percent`,
+  `api.withdraw/deposit` + `set_inventory_slot` в `host.transaction`; `eco_transactions`),
+  `catalog.rs` (каталог в `config/overload_core/shop.toml`, `include_str!("default_shop.toml")` —
+  7 категорий/315 товаров, миграция старых `[shop.categories]`), `craft_guard.rs` (анти-арбитраж
+  по нативным `Host::recipes_of_type` + fallback-таблица, авто-снижение `sell_cents` при
+  `auto_fix_arbitrage`), `/shop reload`.
 - `src/modules/auction/` — `auction_listings` (целые центы, `item_data` JSON), `/ah` с пагинацией
   (45/стр.) и «Мои лоты», `/ah sell <price>`, `/ah cancel <id>`; атомарная покупка
   `Database::auction_buy` (`BEGIN IMMEDIATE`: status active, не свой лот, списание/начисление с

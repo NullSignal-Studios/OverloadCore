@@ -1100,6 +1100,27 @@ impl Database {
         .map_err(|e| db_error("read last login", e))
     }
 
+    /// All economy accounts with their balances in cents, ordered by UUID.
+    pub fn eco_account_balances(&self) -> Result<Vec<(u128, i64)>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT player_uuid, balance_cents FROM eco_accounts ORDER BY player_uuid")
+            .map_err(|e| db_error("prepare account balances", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| db_error("query account balances", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (uuid_text, balance) = row.map_err(|e| db_error("read account balance", e))?;
+            if let Ok(uuid) = u128::from_str_radix(&uuid_text, 16) {
+                out.push((uuid, balance));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn eco_balance(&self, uuid: u128) -> Result<i64, StorageError> {
         let conn = self.lock()?;
         conn.query_row(

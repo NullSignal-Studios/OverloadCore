@@ -69,12 +69,16 @@ impl Default for MenusConfig {
 pub struct ShopConfig {
     /// Master switch for `/shop` and the server shop catalog.
     pub enabled: bool,
-    /// How many items one left-click purchase buys (1 = x1, 64 = a full stack).
+    /// Initial quantity selected in the buy window (buttons still change it 1..limit).
     pub buy_quantity: u32,
-    /// How many items one right-click sale sells.
+    /// Initial quantity selected in the sell window.
     pub sell_quantity: u32,
-    /// Shop categories with their goods; prices are in decimal currency units (`10.0` = 10.00),
-    /// `0.0` disables buying or selling for an item.
+    /// Validate recipe chains via Horizon recipes and lower/disable arbitrage sales automatically.
+    pub auto_fix_arbitrage: bool,
+    /// Optional shop transaction tax in percent (`0.0` disables it): added to buys, withheld from sales.
+    pub tax_percent: f64,
+    /// Legacy catalog from older configs; the catalog now lives in `config/overload_core/shop.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<ShopCategoryConfig>,
 }
 
@@ -84,7 +88,9 @@ impl Default for ShopConfig {
             enabled: true,
             buy_quantity: 1,
             sell_quantity: 1,
-            categories: default_shop_categories(),
+            auto_fix_arbitrage: true,
+            tax_percent: 0.0,
+            categories: Vec::new(),
         }
     }
 }
@@ -134,52 +140,6 @@ impl Default for ShopItemConfig {
             sell_price: 0.0,
         }
     }
-}
-
-fn shop_item(id: &str, buy_price: f64, sell_price: f64) -> ShopItemConfig {
-    ShopItemConfig {
-        id: id.into(),
-        name: String::new(),
-        buy_price,
-        sell_price,
-    }
-}
-
-fn default_shop_categories() -> Vec<ShopCategoryConfig> {
-    vec![
-        ShopCategoryConfig {
-            id: "blocks".into(),
-            title: "Блоки".into(),
-            icon: "minecraft:stone".into(),
-            items: vec![
-                shop_item("minecraft:stone", 10.0, 3.0),
-                shop_item("minecraft:oak_planks", 8.0, 2.0),
-                shop_item("minecraft:glass", 12.0, 3.0),
-                shop_item("minecraft:cobblestone", 6.0, 2.0),
-            ],
-        },
-        ShopCategoryConfig {
-            id: "resources".into(),
-            title: "Ресурсы".into(),
-            icon: "minecraft:diamond".into(),
-            items: vec![
-                shop_item("minecraft:coal", 20.0, 8.0),
-                shop_item("minecraft:iron_ingot", 45.0, 18.0),
-                shop_item("minecraft:gold_ingot", 60.0, 25.0),
-                shop_item("minecraft:diamond", 200.0, 80.0),
-            ],
-        },
-        ShopCategoryConfig {
-            id: "food".into(),
-            title: "Еда".into(),
-            icon: "minecraft:golden_apple".into(),
-            items: vec![
-                shop_item("minecraft:bread", 15.0, 5.0),
-                shop_item("minecraft:cooked_beef", 25.0, 8.0),
-                shop_item("minecraft:golden_apple", 300.0, 120.0),
-            ],
-        },
-    ]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -263,6 +223,8 @@ pub struct EconomyConfig {
     pub currency_symbol: String,
     /// Where the symbol goes: `"prefix"` (`$100.50`) or `"suffix"` (`100.50$`).
     pub symbol_position: String,
+    /// Optional periodic wealth tax (strictly disabled by default).
+    pub wealth_tax: WealthTaxConfig,
 }
 
 impl Default for EconomyConfig {
@@ -271,6 +233,62 @@ impl Default for EconomyConfig {
             currency_name: "монет".into(),
             currency_symbol: "$".into(),
             symbol_position: "prefix".into(),
+            wealth_tax: WealthTaxConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WealthTaxConfig {
+    /// Wealth tax is strictly disabled by default.
+    pub enabled: bool,
+    /// How often to check and charge accounts, in minutes.
+    pub interval_minutes: u64,
+    /// Players with this permission node are never taxed.
+    pub exempt_permission: String,
+    /// Thresholds: the highest tier whose `min_balance` is exceeded sets the percent of the balance.
+    pub tiers: Vec<WealthTaxTier>,
+}
+
+impl Default for WealthTaxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_minutes: 60,
+            exempt_permission: "overload.economy.tax_exempt".into(),
+            tiers: vec![
+                WealthTaxTier {
+                    min_balance: 1000.0,
+                    percent: 1.0,
+                },
+                WealthTaxTier {
+                    min_balance: 10000.0,
+                    percent: 2.5,
+                },
+                WealthTaxTier {
+                    min_balance: 50000.0,
+                    percent: 5.0,
+                },
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WealthTaxTier {
+    /// Balance threshold (decimal currency units) that must be exceeded for this tier.
+    pub min_balance: f64,
+    /// Percent of the whole balance charged when this tier applies.
+    pub percent: f64,
+}
+
+impl Default for WealthTaxTier {
+    fn default() -> Self {
+        Self {
+            min_balance: 0.0,
+            percent: 0.0,
         }
     }
 }

@@ -3,6 +3,11 @@
 //! All money is stored and moved as `i64` cents; command amounts like `12.50` are parsed to
 //! exact cents without floating point arithmetic.
 
+use std::{
+    sync::{LazyLock, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
 use mod_api::{
     Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow, RegisterCommandsEvent,
     RunModCommandEvent, ServerHost, Text,
@@ -14,12 +19,133 @@ use crate::{
         text::{colored, plain},
     },
     core::{
-        config::OverloadConfig,
+        config::{OverloadConfig, WealthTaxConfig},
         module::OverloadModule,
     },
 };
 
 pub const ECO_ADMIN_NODE: &str = "overload.economy.admin";
+
+struct WealthState {
+    config: WealthTaxConfig,
+    /// `(min_balance_cents, percent)` sorted ascending by threshold.
+    tiers: Vec<(i64, f64)>,
+    next_run: Instant,
+}
+
+impl Default for WealthState {
+    fn default() -> Self {
+        Self {
+            config: WealthTaxConfig::default(),
+            tiers: Vec::new(),
+            next_run: Instant::now(),
+        }
+    }
+}
+
+static WEALTH: LazyLock<Mutex<WealthState>> = LazyLock::new(|| Mutex::new(WealthState::default()));
+
+fn wealth_state() -> MutexGuard<'static, WealthState> {
+    WEALTH.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn parse_wealth_tiers(config: &WealthTaxConfig) -> Result<Vec<(i64, f64)>, String> {
+    let mut tiers = Vec::new();
+    for (index, tier) in config.tiers.iter().enumerate() {
+        if !tier.min_balance.is_finite() || tier.min_balance < 0.0 {
+            return Err(format!(
+                "economy.wealth_tax.tiers[{index}]: min_balance не может быть отрицательным"
+            ));
+        }
+        if !tier.percent.is_finite() || !(0.0..=100.0).contains(&tier.percent) {
+            return Err(format!(
+                "economy.wealth_tax.tiers[{index}]: percent должен быть в диапазоне 0..100"
+            ));
+        }
+        let cents = (tier.min_balance * 100.0).round();
+        if cents > i64::MAX as f64 {
+            return Err(format!(
+                "economy.wealth_tax.tiers[{index}]: слишком большой min_balance"
+            ));
+        }
+        if tier.percent <= 0.0 {
+            continue;
+        }
+        tiers.push((cents as i64, tier.percent));
+    }
+    tiers.sort_by_key(|(min_cents, _)| *min_cents);
+    Ok(tiers)
+}
+
+fn apply_wealth_config(config: &WealthTaxConfig) -> Result<(), String> {
+    let tiers = parse_wealth_tiers(config)?;
+    let mut state = wealth_state();
+    state.config = config.clone();
+    state.tiers = tiers;
+    let interval = Duration::from_secs(config.interval_minutes.max(1).saturating_mul(60));
+    state.next_run = Instant::now() + interval;
+    Ok(())
+}
+
+fn run_wealth_tax(host: &mut dyn ServerHost, api: &OverloadAPI) {
+    let (enabled, exempt_permission, tiers) = {
+        let state = wealth_state();
+        (
+            state.config.enabled,
+            state.config.exempt_permission.trim().to_owned(),
+            state.tiers.clone(),
+        )
+    };
+    if !enabled || tiers.is_empty() {
+        return;
+    }
+    let balances = api.account_balances();
+    let mut charged = 0usize;
+    let mut total_cents = 0i64;
+    let mut errors = Vec::new();
+    for (uuid, balance) in balances {
+        if balance <= 0 {
+            continue;
+        }
+        if !exempt_permission.is_empty() && api.has_permission(uuid, &exempt_permission) {
+            continue;
+        }
+        let Some((_min_cents, percent)) = tiers.iter().rev().find(|(min_cents, _)| balance > *min_cents)
+        else {
+            continue;
+        };
+        let tax = ((balance as f64) * percent / 100.0).round() as i64;
+        let tax = tax.clamp(0, balance);
+        if tax <= 0 {
+            continue;
+        }
+        match api.withdraw(uuid, tax, "wealth_tax") {
+            Ok(_) => {
+                charged += 1;
+                total_cents = total_cents.saturating_add(tax);
+            }
+            Err(error) => errors.push(format!("{uuid:032x}: {error}")),
+        }
+    }
+    for error in errors {
+        api.logger().warn(host, format!("wealth_tax: {error}"));
+    }
+    if charged > 0 {
+        api.audit(
+            "wealth_tax",
+            None,
+            &format!("accounts={charged} total_cents={total_cents}"),
+        );
+        api.logger().info(
+            host,
+            format!(
+                "wealth_tax: списано {} с {} счетов",
+                api.format_balance(total_cents),
+                charged
+            ),
+        );
+    }
+}
 
 pub struct EconomyModule;
 
@@ -36,10 +162,37 @@ impl OverloadModule for EconomyModule {
             &config.economy.currency_symbol,
             &config.economy.symbol_position,
         );
-        Ok(())
+        apply_wealth_config(&config.economy.wealth_tax)
     }
 
-    fn on_disable(&self, _api: &OverloadAPI) {}
+    fn on_disable(&self, _api: &OverloadAPI) {
+        wealth_state().next_run = Instant::now();
+    }
+
+    fn on_tick(
+        &self,
+        host: &mut dyn ServerHost,
+        api: &OverloadAPI,
+        _config: &OverloadConfig,
+    ) {
+        let due = {
+            let mut state = wealth_state();
+            if !state.config.enabled {
+                return;
+            }
+            let now = Instant::now();
+            if now < state.next_run {
+                return;
+            }
+            let interval =
+                Duration::from_secs(state.config.interval_minutes.max(1).saturating_mul(60));
+            state.next_run = now + interval;
+            true
+        };
+        if due {
+            run_wealth_tax(host, api);
+        }
+    }
 }
 
 pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {

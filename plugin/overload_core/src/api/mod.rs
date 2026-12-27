@@ -286,6 +286,14 @@ impl OverloadAPI {
         }
     }
 
+    /// Every economy account balance in integer cents (for the periodic wealth tax).
+    pub fn account_balances(&self) -> Vec<(u128, i64)> {
+        self.storage()
+            .ok()
+            .and_then(|db| db.eco_account_balances().ok())
+            .unwrap_or_default()
+    }
+
     /// Balance in integer cents (0 when the account has never been opened).
     pub fn get_balance(&self, player: u128) -> i64 {
         self.storage()

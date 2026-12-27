@@ -296,6 +296,36 @@ pub(crate) fn remove_updates(
     (left == 0).then_some(updates)
 }
 
+/// Maximum number of `stack` items that fit into the 36 main slots (matching stacks first,
+/// then empty slots).
+pub(crate) fn fit_capacity(
+    host: &dyn ServerHost,
+    slots: &[Option<ItemStack>],
+    stack: &ItemStack,
+) -> u32 {
+    let max_stack = stack_limit(host, stack);
+    let mut capacity = 0u32;
+    for slot in slots {
+        match slot {
+            Some(existing) if existing.is_stackable_with(stack) => {
+                capacity = capacity.saturating_add(max_stack.saturating_sub(existing.count()));
+            }
+            None => capacity = capacity.saturating_add(max_stack),
+            _ => {}
+        }
+    }
+    capacity
+}
+
+/// Total count of plain items matching `template` (same item and components) in main slots.
+pub(crate) fn count_matching(slots: &[Option<ItemStack>], template: &ItemStack) -> u32 {
+    slots
+        .iter()
+        .flatten()
+        .filter(|existing| existing.is_stackable_with(template))
+        .fold(0u32, |total, existing| total.saturating_add(existing.count()))
+}
+
 /// Applies planned slot writes; meant to run inside `host.transaction` so an abort restores
 /// every slot.
 pub(crate) fn apply_updates(
