@@ -28,7 +28,8 @@ pub use permissions::PermissionService;
 pub use sessions::{AuthStatus, PlayerSession, SessionRegistry};
 #[allow(unused_imports)]
 pub use storage::{
-    AuditEntry, AuthUser, Database, LastPosition, PermGroup, PermNode, StorageError, uuid_key,
+    AuditEntry, AuthUser, Database, EcoTopEntry, EconomyError, LastPosition, PermGroup, PermNode,
+    StorageError, uuid_key,
 };
 
 use crate::core::event_bus::{CoreEvent, EventBus};
@@ -205,5 +206,85 @@ impl OverloadAPI {
             .and_then(|db| permissions::evaluate_prefix(&db, player));
         self.permissions.store_prefix(player, value.clone());
         value
+    }
+
+    /// Balance in integer cents (0 when the account has never been opened).
+    pub fn get_balance(&self, player: u128) -> i64 {
+        self.storage()
+            .ok()
+            .and_then(|db| db.eco_balance(player).ok())
+            .unwrap_or(0)
+    }
+
+    /// Adds `amount` cents atomically and returns the new balance.
+    pub fn deposit(
+        &self,
+        player: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<i64, EconomyError> {
+        let db = self
+            .storage()
+            .map_err(|error| EconomyError::Storage(error.to_string()))?;
+        db.eco_deposit(player, amount, reason)
+    }
+
+    /// Removes `amount` cents atomically and returns the new balance.
+    pub fn withdraw(
+        &self,
+        player: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<i64, EconomyError> {
+        let db = self
+            .storage()
+            .map_err(|error| EconomyError::Storage(error.to_string()))?;
+        db.eco_withdraw(player, amount, reason)
+    }
+
+    /// Transfers `amount` cents atomically between two players.
+    pub fn transfer(
+        &self,
+        from: u128,
+        to: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<(), EconomyError> {
+        let db = self
+            .storage()
+            .map_err(|error| EconomyError::Storage(error.to_string()))?;
+        db.eco_transfer(from, to, amount, reason)
+    }
+
+    /// Sets the absolute balance (admin operation) and returns the new balance.
+    pub fn set_balance(
+        &self,
+        player: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<i64, EconomyError> {
+        let db = self
+            .storage()
+            .map_err(|error| EconomyError::Storage(error.to_string()))?;
+        db.eco_set_balance(player, amount, reason)
+    }
+
+    /// Top accounts by balance: `(uuid, display_name, balance_cents)`.
+    pub fn top_balances(&self, limit: u32) -> Vec<(u128, String, i64)> {
+        let Ok(db) = self.storage() else {
+            return Vec::new();
+        };
+        db.eco_top_balances(limit)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| {
+                let name = entry
+                    .name
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| self.sessions.get(entry.uuid).map(|session| session.name))
+                    .unwrap_or_else(|| format!("{:032x}", entry.uuid));
+                (entry.uuid, name, entry.balance_cents)
+            })
+            .collect()
     }
 }

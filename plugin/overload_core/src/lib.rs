@@ -39,6 +39,7 @@ fn init_runtime() -> &'static OverloadRuntime {
         let modules: Vec<&'static dyn OverloadModule> = vec![
             &crate::modules::auth::AUTH,
             &crate::modules::perms::PERMS,
+            &crate::modules::economy::ECONOMY,
             &crate::modules::antibot::ANTIBOT,
             &crate::modules::antigrief::ANTIGRIEF,
         ];
@@ -179,6 +180,7 @@ impl Hooks for OverloadCore {
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         crate::modules::auth::register_commands(event);
         crate::modules::perms::register_commands(event);
+        crate::modules::economy::register_commands(event);
     }
 
     fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
@@ -189,7 +191,11 @@ impl Hooks for OverloadCore {
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
-        crate::modules::perms::run_mod_command(host, rt.api(), event)
+        let flow = crate::modules::perms::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::economy::run_mod_command(host, rt.api(), event)
     }
 
     // --- interactions -----------------------------------------------------------------------

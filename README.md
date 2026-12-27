@@ -1,8 +1,9 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и четыре модуля: `auth` (регистрация/вход), `perms` (группы и права),
-`antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
+Ядро с реестром модулей и пять модулей: `auth` (регистрация/вход), `perms` (группы и права),
+`economy` (целые центы и атомарные переводы), `antibot` (лимиты подключений) и `antigrief`
+(антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -24,9 +25,11 @@
   событий (`EventBus`, `CoreEvent`) и SQLite-аудитор (`audit_log`) при `log_events = true`.
 - `OverloadAPI` — фасад для модулей: сессии игроков и статус авторизации (`SessionRegistry`),
   проверки антибота/антиспама (`ProtectionChecks`), права (`has_permission`, `get_prefix`),
+  экономика (`get_balance`, `deposit`, `withdraw`, `transfer`, `set_balance`, `top_balances`),
   логгер, SQLite-хранилище.
 - Хранилище: `<инстанс>/horizon-mod-data/overload_core/overload_core.db` (SQLite, WAL; таблицы
-  `auth_users`, `player_last_pos`, `perm_groups`, `perm_nodes`, `perm_user_groups`, `audit_log`, `meta`). Пароли хранятся только как Argon2id-хеши.
+  `auth_users`, `player_last_pos`, `perm_groups`, `perm_nodes`, `perm_user_groups`, `eco_accounts`,
+  `eco_transactions`, `audit_log`, `meta`). Пароли хранятся только как Argon2id-хеши.
 
 ### `auth` — авторизация
 - Команды: `/register <пароль> <пароль>` (алиас `/reg`), `/login <пароль>` (алиас `/l`),
@@ -65,6 +68,23 @@
 - Первый админ: `[perms] bootstrap_admins = ["Ник"]` в конфиге (ник проходит все проверки) либо
   выполнение команд из консоли сервера.
 - API: `OverloadAPI::has_permission(player, node) -> bool`, `get_prefix(player) -> Option<String>`.
+
+### `economy` — экономика (аналог Vault)
+- Таблицы: `eco_accounts` (`player_uuid`, `balance_cents INTEGER`), `eco_transactions` (лог
+  операций: `kind`, `from_uuid`, `to_uuid`, `amount_cents`, `reason`). Деньги хранятся только в
+  целых центах, float не используется.
+- `deposit`, `withdraw`, `transfer`, `set_balance` выполняются в SQLite-транзакциях
+  `BEGIN IMMEDIATE`: защита от двойного списания, отрицательных балансов и переполнения.
+- Команды:
+  - `/bal [player]` (алиас `/balance`);
+  - `/pay <player> <amount>` — только для авторизованного игрока;
+  - `/eco give|take|set <player> <amount>` — только с правом `overload.economy.admin` (консоль
+    разрешена);
+  - `/baltop` — топ-10 балансов.
+  Суммы вида `12.50` разбираются в целые центы без float; отрицательные суммы и суммы с более чем
+  двумя знаками после запятой отклоняются.
+- API: `get_balance(player) -> i64`, `deposit/withdraw(player, amount_cents, reason) -> Result<i64, EconomyError>`,
+  `transfer(from, to, amount_cents, reason) -> Result<(), EconomyError>`, `set_balance`, `top_balances`.
 
 ### `antibot` — защита от ботов и флуда подключениями
 - Лимит принятых подключений с IP: 20 за 60 с; превышение — временная блокировка IP на 600 с.
@@ -109,12 +129,13 @@ OverloadCore/
 │       │   ├── sessions.rs      PlayerSession, AuthStatus, SessionRegistry
 │       │   ├── checks.rs        ProtectionChecks (подключения, трафик, статистика)
 │       │   ├── permissions.rs   PermissionService (кэш, wildcard/negative evaluation)
-│       │   ├── storage.rs       SQLite-хранилище (auth, perms, audit)
+│       │   ├── storage.rs       SQLite-хранилище (auth, perms, eco, audit)
 │       │   ├── logger.rs        логгер в консоль Horizon
 │       │   └── text.rs          Text-хелперы (colored, plain)
 │       └── modules/
 │           ├── auth/            mod.rs, password.rs (Argon2id)
 │           ├── perms/mod.rs     группы, права, команды /perm
+│           ├── economy/mod.rs   счета, атомарные операции, команды /bal /pay /eco /baltop
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
 └── test-server/
@@ -334,6 +355,11 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
 - `perms`: bootstrap-админ `PosTester` из `[perms] bootstrap_admins`; группы `admin` и `vip` (weight 50,
   префикс `[VIP]`), wildcard `overload.vip.*`, отрицательная `-overload.essentials.home`, пользовательская
   `overload.vip.special=false`; `/perm check` для wildcard `*` и `overload.*` работает без кавычек;
+- `economy`: `/eco give 100.50`, `/pay 10.25`, `/eco set 100`, отказы при уходе в минус и
+  отрицательной сумме, `/baltop`; в `eco_accounts` целые центы (`11075`, `10000`), в `eco_transactions`
+  записаны `deposit`/`transfer`/`set`;
+- защита команд: обычный игрок `NoPerms` получил отказ на `/perm` и `/eco` (`overload.perm.admin`,
+  `overload.economy.admin`), но смог посмотреть `/bal`.
 
 ## Git и GitHub
 

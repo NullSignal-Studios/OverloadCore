@@ -35,6 +35,10 @@ fn db_error(context: &str, error: rusqlite::Error) -> StorageError {
     StorageError::new(format!("{context}: {error}"))
 }
 
+fn economy_db_error(context: &str, error: rusqlite::Error) -> EconomyError {
+    EconomyError::Storage(format!("{context}: {error}"))
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -99,6 +103,42 @@ pub struct PermGroup {
 pub struct PermNode {
     pub node: String,
     pub allowed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcoTopEntry {
+    pub uuid: u128,
+    pub balance_cents: i64,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EconomyError {
+    InvalidAmount,
+    SameAccount,
+    InsufficientFunds,
+    Overflow,
+    Storage(String),
+}
+
+impl fmt::Display for EconomyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAmount => f.write_str("amount must be positive"),
+            Self::SameAccount => f.write_str("source and target accounts are the same"),
+            Self::InsufficientFunds => f.write_str("insufficient funds"),
+            Self::Overflow => f.write_str("balance overflow"),
+            Self::Storage(message) => write!(f, "storage error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for EconomyError {}
+
+impl From<StorageError> for EconomyError {
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error.0)
+    }
 }
 
 /// A thread-safe SQLite database in the mod's own data folder.
@@ -171,7 +211,20 @@ impl Database {
                  PRIMARY KEY (player_uuid, group_id),
                  FOREIGN KEY (group_id) REFERENCES perm_groups(id) ON DELETE CASCADE
              );
-",
+             CREATE TABLE IF NOT EXISTS eco_accounts (
+                 player_uuid  TEXT PRIMARY KEY NOT NULL,
+                 balance_cents INTEGER NOT NULL DEFAULT 0 CHECK (balance_cents >= 0)
+             );
+             CREATE TABLE IF NOT EXISTS eco_transactions (
+                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                 time         INTEGER NOT NULL,
+                 kind         TEXT NOT NULL,
+                 from_uuid    TEXT,
+                 to_uuid      TEXT,
+                 amount_cents INTEGER NOT NULL,
+                 reason       TEXT NOT NULL DEFAULT ''
+             );
+             CREATE INDEX IF NOT EXISTS idx_eco_transactions_time ON eco_transactions(time);",
         )
         .map_err(|e| db_error("migrate", e))?;
         Ok(Self {
@@ -618,6 +671,240 @@ impl Database {
             nodes.push(row.map_err(|e| db_error("read user node", e))?);
         }
         Ok(nodes)
+    }
+
+    pub fn eco_balance(&self, uuid: u128) -> Result<i64, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+            params![uuid_key(uuid)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|balance| balance.unwrap_or(0))
+        .map_err(|e| db_error("read balance", e))
+    }
+
+    pub fn eco_deposit(
+        &self,
+        uuid: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<i64, EconomyError> {
+        if amount <= 0 {
+            return Err(EconomyError::InvalidAmount);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| economy_db_error("begin deposit", e))?;
+        let key = uuid_key(uuid);
+        tx.execute(
+            "INSERT OR IGNORE INTO eco_accounts (player_uuid, balance_cents) VALUES (?1, 0)",
+            params![key.as_str()],
+        )
+        .map_err(|e| economy_db_error("create account", e))?;
+        let balance: i64 = tx
+            .query_row(
+                "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+                params![key.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| economy_db_error("read balance", e))?;
+        let new_balance = balance.checked_add(amount).ok_or(EconomyError::Overflow)?;
+        tx.execute(
+            "UPDATE eco_accounts SET balance_cents = ?2 WHERE player_uuid = ?1",
+            params![key.as_str(), new_balance],
+        )
+        .map_err(|e| economy_db_error("update balance", e))?;
+        tx.execute(
+            "INSERT INTO eco_transactions (time, kind, from_uuid, to_uuid, amount_cents, reason)
+             VALUES (?1, 'deposit', NULL, ?2, ?3, ?4)",
+            params![unix_now(), key.as_str(), amount, reason],
+        )
+        .map_err(|e| economy_db_error("log deposit", e))?;
+        tx.commit()
+            .map_err(|e| economy_db_error("commit deposit", e))?;
+        Ok(new_balance)
+    }
+
+    pub fn eco_withdraw(
+        &self,
+        uuid: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<i64, EconomyError> {
+        if amount <= 0 {
+            return Err(EconomyError::InvalidAmount);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| economy_db_error("begin withdraw", e))?;
+        let key = uuid_key(uuid);
+        let current: Option<i64> = tx
+            .query_row(
+                "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+                params![key.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| economy_db_error("read balance", e))?;
+        let Some(balance) = current else {
+            return Err(EconomyError::InsufficientFunds);
+        };
+        if balance < amount {
+            return Err(EconomyError::InsufficientFunds);
+        }
+        let new_balance = balance - amount;
+        tx.execute(
+            "UPDATE eco_accounts SET balance_cents = ?2 WHERE player_uuid = ?1",
+            params![key.as_str(), new_balance],
+        )
+        .map_err(|e| economy_db_error("update balance", e))?;
+        tx.execute(
+            "INSERT INTO eco_transactions (time, kind, from_uuid, to_uuid, amount_cents, reason)
+             VALUES (?1, 'withdraw', ?2, NULL, ?3, ?4)",
+            params![unix_now(), key.as_str(), amount, reason],
+        )
+        .map_err(|e| economy_db_error("log withdraw", e))?;
+        tx.commit()
+            .map_err(|e| economy_db_error("commit withdraw", e))?;
+        Ok(new_balance)
+    }
+
+    pub fn eco_transfer(
+        &self,
+        from: u128,
+        to: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<(), EconomyError> {
+        if amount <= 0 {
+            return Err(EconomyError::InvalidAmount);
+        }
+        if from == to {
+            return Err(EconomyError::SameAccount);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| economy_db_error("begin transfer", e))?;
+        let from_key = uuid_key(from);
+        let to_key = uuid_key(to);
+        let from_balance: Option<i64> = tx
+            .query_row(
+                "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+                params![from_key.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| economy_db_error("read sender balance", e))?;
+        let Some(from_balance) = from_balance else {
+            return Err(EconomyError::InsufficientFunds);
+        };
+        if from_balance < amount {
+            return Err(EconomyError::InsufficientFunds);
+        }
+        let new_from = from_balance - amount;
+        tx.execute(
+            "INSERT OR IGNORE INTO eco_accounts (player_uuid, balance_cents) VALUES (?1, 0)",
+            params![to_key.as_str()],
+        )
+        .map_err(|e| economy_db_error("create receiver account", e))?;
+        let to_balance: i64 = tx
+            .query_row(
+                "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+                params![to_key.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| economy_db_error("read receiver balance", e))?;
+        let new_to = to_balance.checked_add(amount).ok_or(EconomyError::Overflow)?;
+        tx.execute(
+            "UPDATE eco_accounts SET balance_cents = ?2 WHERE player_uuid = ?1",
+            params![from_key.as_str(), new_from],
+        )
+        .map_err(|e| economy_db_error("update sender balance", e))?;
+        tx.execute(
+            "UPDATE eco_accounts SET balance_cents = ?2 WHERE player_uuid = ?1",
+            params![to_key.as_str(), new_to],
+        )
+        .map_err(|e| economy_db_error("update receiver balance", e))?;
+        tx.execute(
+            "INSERT INTO eco_transactions (time, kind, from_uuid, to_uuid, amount_cents, reason)
+             VALUES (?1, 'transfer', ?2, ?3, ?4, ?5)",
+            params![unix_now(), from_key.as_str(), to_key.as_str(), amount, reason],
+        )
+        .map_err(|e| economy_db_error("log transfer", e))?;
+        tx.commit()
+            .map_err(|e| economy_db_error("commit transfer", e))?;
+        Ok(())
+    }
+
+    pub fn eco_set_balance(
+        &self,
+        uuid: u128,
+        amount: i64,
+        reason: &str,
+    ) -> Result<i64, EconomyError> {
+        if amount < 0 {
+            return Err(EconomyError::InvalidAmount);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| economy_db_error("begin set balance", e))?;
+        let key = uuid_key(uuid);
+        tx.execute(
+            "INSERT INTO eco_accounts (player_uuid, balance_cents) VALUES (?1, ?2)
+             ON CONFLICT(player_uuid) DO UPDATE SET balance_cents = excluded.balance_cents",
+            params![key.as_str(), amount],
+        )
+        .map_err(|e| economy_db_error("set balance", e))?;
+        tx.execute(
+            "INSERT INTO eco_transactions (time, kind, from_uuid, to_uuid, amount_cents, reason)
+             VALUES (?1, 'set', NULL, ?2, ?3, ?4)",
+            params![unix_now(), key.as_str(), amount, reason],
+        )
+        .map_err(|e| economy_db_error("log set balance", e))?;
+        tx.commit()
+            .map_err(|e| economy_db_error("commit set balance", e))?;
+        Ok(amount)
+    }
+
+    pub fn eco_top_balances(&self, limit: u32) -> Result<Vec<EcoTopEntry>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.player_uuid, a.balance_cents, u.name
+                 FROM eco_accounts a
+                 LEFT JOIN auth_users u ON u.uuid = a.player_uuid
+                 ORDER BY a.balance_cents DESC, a.player_uuid ASC
+                 LIMIT ?1",
+            )
+            .map_err(|e| db_error("prepare baltop", e))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| db_error("query baltop", e))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (uuid_text, balance_cents, name) =
+                row.map_err(|e| db_error("read baltop row", e))?;
+            if let Ok(uuid) = u128::from_str_radix(&uuid_text, 16) {
+                entries.push(EcoTopEntry {
+                    uuid,
+                    balance_cents,
+                    name,
+                });
+            }
+        }
+        Ok(entries)
     }
 
     pub fn audit(

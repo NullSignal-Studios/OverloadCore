@@ -1,0 +1,349 @@
+//! Vault-style economy: integer-cent accounts in SQLite, atomic operations and commands.
+//!
+//! All money is stored and moved as `i64` cents; command amounts like `12.50` are parsed to
+//! exact cents without floating point arithmetic.
+
+use mod_api::{
+    Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow, RegisterCommandsEvent,
+    RunModCommandEvent, ServerHost, Text,
+};
+
+use crate::{
+    api::{
+        EconomyError, OverloadAPI,
+        text::{colored, plain},
+    },
+    core::{
+        config::OverloadConfig,
+        module::OverloadModule,
+    },
+};
+
+pub const ECO_ADMIN_NODE: &str = "overload.economy.admin";
+
+pub struct EconomyModule;
+
+pub static ECONOMY: EconomyModule = EconomyModule;
+
+impl OverloadModule for EconomyModule {
+    fn name(&self) -> &'static str {
+        "economy"
+    }
+
+    fn on_enable(&self, _api: &OverloadAPI, _config: &OverloadConfig) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn on_disable(&self, _api: &OverloadAPI) {}
+}
+
+pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
+    event
+        .commands
+        .push(Command::new("bal [player:word]").alias("balance"));
+    event
+        .commands
+        .push(Command::new("pay <player:word> <amount:word>"));
+    event
+        .commands
+        .push(Command::new("eco give <player:word> <amount:word>"));
+    event
+        .commands
+        .push(Command::new("eco take <player:word> <amount:word>"));
+    event
+        .commands
+        .push(Command::new("eco set <player:word> <amount:word>"));
+    event.commands.push(Command::new("baltop"));
+}
+
+fn word_arg<'a>(invocation: &'a CommandInvocation, name: &str) -> Option<&'a str> {
+    invocation
+        .arguments
+        .iter()
+        .find(|argument| argument.name == name)
+        .and_then(|argument| match &argument.value {
+            CommandArgumentValue::String(value) => Some(value.as_str()),
+            _ => None,
+        })
+}
+
+fn green(message: impl Into<String>) -> Text {
+    colored(message, "green")
+}
+
+fn red(message: impl Into<String>) -> Text {
+    colored(message, "red")
+}
+
+fn yellow(message: impl Into<String>) -> Text {
+    colored(message, "yellow")
+}
+
+/// Parses a decimal amount into integer cents without using floating point.
+fn parse_cents(raw: &str, allow_zero: bool) -> Result<i64, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("Укажите сумму.".into());
+    }
+    if text.starts_with('-') {
+        return Err("Сумма не может быть отрицательной.".into());
+    }
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let (whole_part, frac_part) = match text.split_once('.') {
+        Some((whole, frac)) => (whole, Some(frac)),
+        None => (text, None),
+    };
+    if (whole_part.is_empty() && frac_part.is_none())
+        || !whole_part.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return Err("Некорректная сумма. Пример: 100 или 12.50".into());
+    }
+    let whole: i64 = if whole_part.is_empty() {
+        0
+    } else {
+        whole_part
+            .parse::<i64>()
+            .map_err(|_| "Слишком большая сумма.".to_string())?
+    };
+    let frac: i64 = match frac_part {
+        None => 0,
+        Some(frac) => {
+            if frac.is_empty() || frac.len() > 2 || !frac.chars().all(|ch| ch.is_ascii_digit()) {
+                return Err("Сумма должна иметь не более 2 знаков после запятой.".into());
+            }
+            let mut digits = frac.to_owned();
+            if digits.len() == 1 {
+                digits.push('0');
+            }
+            digits
+                .parse::<i64>()
+                .map_err(|_| "Некорректная сумма.".to_string())?
+        }
+    };
+    let cents = whole
+        .checked_mul(100)
+        .and_then(|value| value.checked_add(frac))
+        .ok_or_else(|| "Слишком большая сумма.".to_string())?;
+    if !allow_zero && cents == 0 {
+        return Err("Сумма должна быть больше нуля.".into());
+    }
+    Ok(cents)
+}
+
+fn format_cents(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+}
+
+fn economy_error(error: EconomyError) -> String {
+    match error {
+        EconomyError::InvalidAmount => "Сумма должна быть больше нуля.".into(),
+        EconomyError::SameAccount => "Нельзя переводить деньги самому себе.".into(),
+        EconomyError::InsufficientFunds => "Недостаточно средств.".into(),
+        EconomyError::Overflow => "Слишком большая сумма.".into(),
+        EconomyError::Storage(message) => format!("Ошибка хранилища: {message}"),
+    }
+}
+
+fn player_uuid(source: &CommandSource) -> Option<u128> {
+    match source {
+        CommandSource::Player { player, .. } => Some(player.uuid()),
+        _ => None,
+    }
+}
+
+fn is_economy_admin(api: &OverloadAPI, source: &CommandSource) -> bool {
+    match source {
+        CommandSource::Console { .. } => true,
+        CommandSource::Player { player, .. } => {
+            api.has_permission(player.uuid(), ECO_ADMIN_NODE)
+        }
+        _ => false,
+    }
+}
+
+pub fn run_mod_command(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    event: &mut RunModCommandEvent<'_>,
+) -> Flow {
+    let Some(root) = event.command.literals.first() else {
+        return Flow::Continue;
+    };
+    let root = root.to_ascii_lowercase();
+    let lines = match root.as_str() {
+        "bal" | "balance" => handle_balance(host, api, event.source, event.command),
+        "pay" => handle_pay(host, api, event.source, event.command),
+        "eco" => handle_eco(host, api, event.source, event.command),
+        "baltop" => handle_baltop(api),
+        _ => return Flow::Continue,
+    };
+    for line in lines {
+        let _ = host.commands().feedback(line);
+    }
+    Flow::Cancel
+}
+
+fn handle_balance(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    source: &CommandSource,
+    invocation: &CommandInvocation,
+) -> Vec<Text> {
+    let explicit = word_arg(invocation, "player");
+    let (target_uuid, target_name) = if let Some(name) = explicit {
+        match api.resolve_player(host, name) {
+            Some((uuid, resolved_name)) => (uuid, resolved_name),
+            None => return vec![red(format!("Игрок {name} не найден."))],
+        }
+    } else if let Some(uuid) = player_uuid(source) {
+        let name = api
+            .sessions()
+            .get(uuid)
+            .map(|session| session.name)
+            .unwrap_or_else(|| "игрок".into());
+        (uuid, name)
+    } else {
+        return vec![plain("Использование: /bal [player]")];
+    };
+    let balance = format_cents(api.get_balance(target_uuid));
+    if explicit.is_some() {
+        vec![green(format!("Баланс {target_name}: {balance}"))]
+    } else {
+        vec![green(format!("Баланс: {balance}"))]
+    }
+}
+
+fn handle_pay(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    source: &CommandSource,
+    invocation: &CommandInvocation,
+) -> Vec<Text> {
+    let Some(from_uuid) = player_uuid(source) else {
+        return vec![red("Команда доступна только игроку.")];
+    };
+    if !api
+        .sessions()
+        .get(from_uuid)
+        .is_some_and(|session| session.authenticated)
+    {
+        return vec![red("Сначала войдите в аккаунт: /login <пароль>")];
+    }
+    let (Some(target_name), Some(amount_raw)) = (
+        word_arg(invocation, "player"),
+        word_arg(invocation, "amount"),
+    ) else {
+        return vec![plain("Использование: /pay <player> <amount>")];
+    };
+    let Some((to_uuid, to_name)) = api.resolve_player(host, target_name) else {
+        return vec![red(format!("Игрок {target_name} не найден."))];
+    };
+    if to_uuid == from_uuid {
+        return vec![red("Нельзя переводить деньги самому себе.")];
+    }
+    let cents = match parse_cents(amount_raw, false) {
+        Ok(cents) => cents,
+        Err(error) => return vec![red(error)],
+    };
+    match api.transfer(from_uuid, to_uuid, cents, "pay") {
+        Ok(()) => {
+            let sender_name = api
+                .sessions()
+                .get(from_uuid)
+                .map(|session| session.name)
+                .unwrap_or_else(|| "Игрок".into());
+            if let Some(recipient) = host.player(to_uuid) {
+                let _ = recipient.tell(
+                    host,
+                    green(format!(
+                        "Вам перевёл {sender_name}: {}.",
+                        format_cents(cents)
+                    )),
+                );
+            }
+            let balance = format_cents(api.get_balance(from_uuid));
+            vec![green(format!(
+                "Переведено {to_name}: {}. Ваш баланс: {balance}.",
+                format_cents(cents)
+            ))]
+        }
+        Err(error) => vec![red(economy_error(error))],
+    }
+}
+
+fn handle_eco(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    source: &CommandSource,
+    invocation: &CommandInvocation,
+) -> Vec<Text> {
+    if !is_economy_admin(api, source) {
+        return vec![red(format!(
+            "Недостаточно прав: нужно право {ECO_ADMIN_NODE}."
+        ))];
+    }
+    let action = invocation
+        .literals
+        .iter()
+        .map(|literal| literal.to_ascii_lowercase())
+        .find(|literal| matches!(literal.as_str(), "give" | "take" | "set"));
+    let Some(action) = action else {
+        return vec![plain(
+            "Использование: /eco give|take|set <player> <amount>",
+        )];
+    };
+    let (Some(target_name), Some(amount_raw)) = (
+        word_arg(invocation, "player"),
+        word_arg(invocation, "amount"),
+    ) else {
+        return vec![plain(
+            "Использование: /eco give|take|set <player> <amount>",
+        )];
+    };
+    let Some((uuid, name)) = api.resolve_player(host, target_name) else {
+        return vec![red(format!("Игрок {target_name} не найден."))];
+    };
+    let allow_zero = action == "set";
+    let cents = match parse_cents(amount_raw, allow_zero) {
+        Ok(cents) => cents,
+        Err(error) => return vec![red(error)],
+    };
+    let result = match action.as_str() {
+        "give" => api.deposit(uuid, cents, "eco give"),
+        "take" => api.withdraw(uuid, cents, "eco take"),
+        _ => api.set_balance(uuid, cents, "eco set"),
+    };
+    match result {
+        Ok(balance) => {
+            let verb = match action.as_str() {
+                "give" => "Выдано",
+                "take" => "Снято",
+                _ => "Установлен баланс",
+            };
+            vec![green(format!(
+                "{verb} {name}: {}. Баланс: {}.",
+                format_cents(cents),
+                format_cents(balance)
+            ))]
+        }
+        Err(error) => vec![red(economy_error(error))],
+    }
+}
+
+fn handle_baltop(api: &OverloadAPI) -> Vec<Text> {
+    let entries = api.top_balances(10);
+    if entries.is_empty() {
+        return vec![yellow("Топ балансов пуст.")];
+    }
+    let mut lines = vec![yellow("Топ-10 балансов:")];
+    for (index, (_uuid, name, cents)) in entries.into_iter().enumerate() {
+        lines.push(plain(format!(
+            "{}. {name} — {}",
+            index + 1,
+            format_cents(cents)
+        )));
+    }
+    lines
+}
