@@ -1,8 +1,8 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и три модуля: `auth` (регистрация/вход), `antibot` (лимиты подключений) и
-`antigrief` (антиспам чата, команд, пакетов и кликов).
+Ядро с реестром модулей и четыре модуля: `auth` (регистрация/вход), `perms` (группы и права),
+`antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -23,9 +23,10 @@
 - Реестр модулей (`OverloadModule`: `name`, `on_enable`, `on_disable`, `on_tick`), внутренняя шина
   событий (`EventBus`, `CoreEvent`) и SQLite-аудитор (`audit_log`) при `log_events = true`.
 - `OverloadAPI` — фасад для модулей: сессии игроков и статус авторизации (`SessionRegistry`),
-  проверки антибота/антиспама (`ProtectionChecks`), логгер, SQLite-хранилище.
+  проверки антибота/антиспама (`ProtectionChecks`), права (`has_permission`, `get_prefix`),
+  логгер, SQLite-хранилище.
 - Хранилище: `<инстанс>/horizon-mod-data/overload_core/overload_core.db` (SQLite, WAL; таблицы
-  `auth_users`, `player_last_pos`, `audit_log`, `meta`). Пароли хранятся только как Argon2id-хеши.
+  `auth_users`, `player_last_pos`, `perm_groups`, `perm_nodes`, `perm_user_groups`, `audit_log`, `meta`). Пароли хранятся только как Argon2id-хеши.
 
 ### `auth` — авторизация
 - Команды: `/register <пароль> <пароль>` (алиас `/reg`), `/login <пароль>` (алиас `/l`),
@@ -42,6 +43,28 @@
   блокировки — `auth_login_locked` (`retry_after=Ns`); после истечения `lockout_secs` вход снова доступен.
 - Если модуль выключен (`auth.enabled = false`), игроки считаются авторизованными, сессии всё равно
   отслеживаются API.
+
+### `perms` — права (аналог LuckPerms)
+- Таблицы: `perm_groups` (`id`, `name`, `weight`, `prefix`, `suffix`, `inherit_from`),
+  `perm_nodes` (`subject_type`: `group`|`user`, `subject_id`, `node`, `allowed`),
+  `perm_user_groups` (`player_uuid`, `group_id`).
+- Wildcard-ноды (`*`, `overload.*`, `overload.essentials.*`), отрицательные ноды (`-node` или
+  `allowed=false`), наследование `inherit_from` (имена групп через запятую) и веса групп.
+  Пользовательские ноды приоритетнее групповых; при равном приоритете запрет побеждает.
+- Кэш в памяти (`PermissionService`) по `(uuid, node)` и префиксам; сбрасывается после каждой мутации.
+- При старте создаются группы `default` (weight 0, нода `overload.essentials.*`) и `admin`
+  (weight 1000, нода `*`).
+- Команды (требуют `overload.perm.admin`; консоль сервера разрешена всегда):
+  - `/perm group create <name> [weight]`
+  - `/perm group <name> setperm <node> [true|false]` — нода берётся как `text`, поэтому `*` и
+    `overload.*` пишутся без кавычек;
+  - `/perm group <name> setprefix <prefix>`
+  - `/perm user <player> setgroup <group>`
+  - `/perm user <player> setperm <node> [true|false]`
+  - `/perm check <player> <node>`
+- Первый админ: `[perms] bootstrap_admins = ["Ник"]` в конфиге (ник проходит все проверки) либо
+  выполнение команд из консоли сервера.
+- API: `OverloadAPI::has_permission(player, node) -> bool`, `get_prefix(player) -> Option<String>`.
 
 ### `antibot` — защита от ботов и флуда подключениями
 - Лимит принятых подключений с IP: 20 за 60 с; превышение — временная блокировка IP на 600 с.
@@ -85,11 +108,13 @@ OverloadCore/
 │       │   ├── mod.rs           OverloadAPI
 │       │   ├── sessions.rs      PlayerSession, AuthStatus, SessionRegistry
 │       │   ├── checks.rs        ProtectionChecks (подключения, трафик, статистика)
-│       │   ├── storage.rs       SQLite-хранилище
+│       │   ├── permissions.rs   PermissionService (кэш, wildcard/negative evaluation)
+│       │   ├── storage.rs       SQLite-хранилище (auth, perms, audit)
 │       │   ├── logger.rs        логгер в консоль Horizon
 │       │   └── text.rs          Text-хелперы (colored, plain)
 │       └── modules/
 │           ├── auth/            mod.rs, password.rs (Argon2id)
+│           ├── perms/mod.rs     группы, права, команды /perm
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
 └── test-server/
@@ -138,6 +163,9 @@ enabled = true
 [antigrief.commands] enabled = true; max_commands = 8;  window_secs = 5; message = "..."
 [antigrief.packets]  enabled = true; max_packets_per_second = 400
 [antigrief.clicks]   enabled = true; max_clicks_per_second = 12
+
+[perms]
+bootstrap_admins = []            # ники, проходящие все проверки (первый админ)
 ```
 
 ## Сборка
@@ -302,7 +330,10 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
 - сервер слушает все интерфейсы (`bind = ""`, в логе `[lan] listening on IPv6 and IPv4, port 25565`);
 - `cargo check`, `cargo horizon-mod build` и `cargo build --release` завершаются успешно; в логах
   консоли ровно один префикс `[overload_core]`;
-- таблицы `auth_users` (Argon2id-хеш, 97 символов) и `audit_log` в SQLite.
+- таблицы `auth_users` (Argon2id-хеш, 97 символов) и `audit_log` в SQLite;
+- `perms`: bootstrap-админ `PosTester` из `[perms] bootstrap_admins`; группы `admin` и `vip` (weight 50,
+  префикс `[VIP]`), wildcard `overload.vip.*`, отрицательная `-overload.essentials.home`, пользовательская
+  `overload.vip.special=false`; `/perm check` для wildcard `*` и `overload.*` работает без кавычек;
 
 ## Git и GitHub
 

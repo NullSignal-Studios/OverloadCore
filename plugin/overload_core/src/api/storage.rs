@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 /// Text key for a player's UUID (32 lowercase hex digits).
 pub fn uuid_key(uuid: u128) -> String {
@@ -85,6 +85,22 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermGroup {
+    pub id: i64,
+    pub name: String,
+    pub weight: i64,
+    pub prefix: Option<String>,
+    pub suffix: Option<String>,
+    pub inherit_from: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermNode {
+    pub node: String,
+    pub allowed: bool,
+}
+
 /// A thread-safe SQLite database in the mod's own data folder.
 pub struct Database {
     conn: Mutex<Connection>,
@@ -133,7 +149,29 @@ impl Database {
                  yaw        REAL NOT NULL,
                  pitch      REAL NOT NULL,
                  updated_at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS perm_groups (
+                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name         TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                 weight       INTEGER NOT NULL DEFAULT 0,
+                 prefix       TEXT,
+                 suffix       TEXT,
+                 inherit_from TEXT
+             );
+             CREATE TABLE IF NOT EXISTS perm_nodes (
+                 subject_type TEXT NOT NULL CHECK (subject_type IN ('group', 'user')),
+                 subject_id   TEXT NOT NULL,
+                 node         TEXT NOT NULL,
+                 allowed      INTEGER NOT NULL DEFAULT 1,
+                 PRIMARY KEY (subject_type, subject_id, node)
+             );
+             CREATE TABLE IF NOT EXISTS perm_user_groups (
+                 player_uuid TEXT NOT NULL,
+                 group_id    INTEGER NOT NULL,
+                 PRIMARY KEY (player_uuid, group_id),
+                 FOREIGN KEY (group_id) REFERENCES perm_groups(id) ON DELETE CASCADE
+             );
+",
         )
         .map_err(|e| db_error("migrate", e))?;
         Ok(Self {
@@ -309,6 +347,277 @@ impl Database {
             .optional()
             .map_err(|e| db_error("read last position", e))?;
         Ok(row)
+    }
+
+    /// Resolves a registered auth user by name (case-insensitive).
+    pub fn auth_user_by_name(&self, name: &str) -> Result<Option<(u128, String)>, StorageError> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                "SELECT uuid, name FROM auth_users WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+                params![name.trim()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|e| db_error("read auth user by name", e))?;
+        Ok(row.and_then(|(uuid_text, name)| {
+            u128::from_str_radix(&uuid_text, 16)
+                .ok()
+                .map(|uuid| (uuid, name))
+        }))
+    }
+
+    fn map_perm_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<PermGroup> {
+        let inherit: Option<String> = row.get(5)?;
+        Ok(PermGroup {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            weight: row.get(2)?,
+            prefix: row.get(3)?,
+            suffix: row.get(4)?,
+            inherit_from: inherit
+                .map(|text| {
+                    text.split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Ensures the built-in `default` and `admin` groups and their base nodes exist.
+    pub fn seed_permission_defaults(&self) -> Result<(), StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin perm seed", e))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO perm_groups (name, weight) VALUES ('default', 0)",
+            [],
+        )
+        .map_err(|e| db_error("seed default group", e))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO perm_groups (name, weight) VALUES ('admin', 1000)",
+            [],
+        )
+        .map_err(|e| db_error("seed admin group", e))?;
+        let default_id: i64 = tx
+            .query_row("SELECT id FROM perm_groups WHERE name = 'default'", [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| db_error("read default group", e))?;
+        let admin_id: i64 = tx
+            .query_row("SELECT id FROM perm_groups WHERE name = 'admin'", [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| db_error("read admin group", e))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO perm_nodes (subject_type, subject_id, node, allowed)
+             VALUES ('group', ?1, 'overload.essentials.*', 1)",
+            params![default_id.to_string()],
+        )
+        .map_err(|e| db_error("seed default node", e))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO perm_nodes (subject_type, subject_id, node, allowed)
+             VALUES ('group', ?1, '*', 1)",
+            params![admin_id.to_string()],
+        )
+        .map_err(|e| db_error("seed admin node", e))?;
+        tx.commit().map_err(|e| db_error("commit perm seed", e))?;
+        Ok(())
+    }
+
+    pub fn perm_groups(&self) -> Result<Vec<PermGroup>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, weight, prefix, suffix, inherit_from
+                 FROM perm_groups ORDER BY weight DESC, id ASC",
+            )
+            .map_err(|e| db_error("prepare perm groups", e))?;
+        let rows = stmt
+            .query_map([], Self::map_perm_group)
+            .map_err(|e| db_error("query perm groups", e))?;
+        let mut groups = Vec::new();
+        for row in rows {
+            groups.push(row.map_err(|e| db_error("read perm group", e))?);
+        }
+        Ok(groups)
+    }
+
+    pub fn perm_group_by_name(&self, name: &str) -> Result<Option<PermGroup>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, name, weight, prefix, suffix, inherit_from
+             FROM perm_groups WHERE name = ?1 COLLATE NOCASE",
+            params![name.trim()],
+            Self::map_perm_group,
+        )
+        .optional()
+        .map_err(|e| db_error("read perm group", e))
+    }
+
+    pub fn perm_group_create(&self, name: &str, weight: i64) -> Result<PermGroup, StorageError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StorageError::new("group name is empty"));
+        }
+        let conn = self.lock()?;
+        let exists = conn
+            .query_row(
+                "SELECT 1 FROM perm_groups WHERE name = ?1 COLLATE NOCASE",
+                params![name],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| db_error("check perm group", e))?;
+        if exists.is_some() {
+            return Err(StorageError::new("group already exists"));
+        }
+        conn.execute(
+            "INSERT INTO perm_groups (name, weight) VALUES (?1, ?2)",
+            params![name, weight],
+        )
+        .map_err(|e| db_error("create perm group", e))?;
+        Ok(PermGroup {
+            id: conn.last_insert_rowid(),
+            name: name.to_owned(),
+            weight,
+            prefix: None,
+            suffix: None,
+            inherit_from: Vec::new(),
+        })
+    }
+
+    pub fn perm_group_set_node(
+        &self,
+        group_id: i64,
+        node: &str,
+        allowed: bool,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO perm_nodes (subject_type, subject_id, node, allowed)
+             VALUES ('group', ?1, ?2, ?3)
+             ON CONFLICT(subject_type, subject_id, node)
+             DO UPDATE SET allowed = excluded.allowed",
+            params![group_id.to_string(), node.trim(), if allowed { 1 } else { 0 }],
+        )
+        .map_err(|e| db_error("set group node", e))?;
+        Ok(())
+    }
+
+    pub fn perm_group_set_prefix(
+        &self,
+        group_id: i64,
+        prefix: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE perm_groups SET prefix = ?2 WHERE id = ?1",
+            params![group_id, prefix],
+        )
+        .map_err(|e| db_error("set group prefix", e))?;
+        Ok(())
+    }
+
+    pub fn perm_group_nodes(&self, group_id: i64) -> Result<Vec<PermNode>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT node, allowed FROM perm_nodes
+                 WHERE subject_type = 'group' AND subject_id = ?1 ORDER BY node",
+            )
+            .map_err(|e| db_error("prepare group nodes", e))?;
+        let rows = stmt
+            .query_map(params![group_id.to_string()], |row| {
+                Ok(PermNode {
+                    node: row.get(0)?,
+                    allowed: row.get::<_, i64>(1)? != 0,
+                })
+            })
+            .map_err(|e| db_error("query group nodes", e))?;
+        let mut nodes = Vec::new();
+        for row in rows {
+            nodes.push(row.map_err(|e| db_error("read group node", e))?);
+        }
+        Ok(nodes)
+    }
+
+    pub fn perm_user_groups(&self, uuid: u128) -> Result<Vec<PermGroup>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT g.id, g.name, g.weight, g.prefix, g.suffix, g.inherit_from
+                 FROM perm_groups g
+                 JOIN perm_user_groups ug ON ug.group_id = g.id
+                 WHERE ug.player_uuid = ?1
+                 ORDER BY g.weight DESC, g.id ASC",
+            )
+            .map_err(|e| db_error("prepare user groups", e))?;
+        let rows = stmt
+            .query_map(params![uuid_key(uuid)], Self::map_perm_group)
+            .map_err(|e| db_error("query user groups", e))?;
+        let mut groups = Vec::new();
+        for row in rows {
+            groups.push(row.map_err(|e| db_error("read user group", e))?);
+        }
+        Ok(groups)
+    }
+
+    /// Adds a group to a user; returns false when the user already has it.
+    pub fn perm_user_set_group(&self, uuid: u128, group_id: i64) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "INSERT OR IGNORE INTO perm_user_groups (player_uuid, group_id) VALUES (?1, ?2)",
+                params![uuid_key(uuid), group_id],
+            )
+            .map_err(|e| db_error("set user group", e))?;
+        Ok(changed > 0)
+    }
+
+    pub fn perm_user_set_node(
+        &self,
+        uuid: u128,
+        node: &str,
+        allowed: bool,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO perm_nodes (subject_type, subject_id, node, allowed)
+             VALUES ('user', ?1, ?2, ?3)
+             ON CONFLICT(subject_type, subject_id, node)
+             DO UPDATE SET allowed = excluded.allowed",
+            params![uuid_key(uuid), node.trim(), if allowed { 1 } else { 0 }],
+        )
+        .map_err(|e| db_error("set user node", e))?;
+        Ok(())
+    }
+
+    pub fn perm_user_nodes(&self, uuid: u128) -> Result<Vec<PermNode>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT node, allowed FROM perm_nodes
+                 WHERE subject_type = 'user' AND subject_id = ?1 ORDER BY node",
+            )
+            .map_err(|e| db_error("prepare user nodes", e))?;
+        let rows = stmt
+            .query_map(params![uuid_key(uuid)], |row| {
+                Ok(PermNode {
+                    node: row.get(0)?,
+                    allowed: row.get::<_, i64>(1)? != 0,
+                })
+            })
+            .map_err(|e| db_error("query user nodes", e))?;
+        let mut nodes = Vec::new();
+        for row in rows {
+            nodes.push(row.map_err(|e| db_error("read user node", e))?);
+        }
+        Ok(nodes)
     }
 
     pub fn audit(

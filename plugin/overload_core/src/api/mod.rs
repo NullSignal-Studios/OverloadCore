@@ -5,6 +5,7 @@
 
 pub mod checks;
 pub mod logger;
+pub mod permissions;
 pub mod sessions;
 pub mod storage;
 pub mod text;
@@ -14,16 +15,21 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use mod_api::ServerHost;
+
 #[allow(unused_imports)]
 pub use checks::{
     BlockStats, CheckResult, ConnectionLimits, IpNet, LoginVerdict, ProtectionChecks, TrafficLimit,
     TrafficLimits,
 };
 pub use logger::Logger;
+pub use permissions::PermissionService;
 #[allow(unused_imports)]
 pub use sessions::{AuthStatus, PlayerSession, SessionRegistry};
 #[allow(unused_imports)]
-pub use storage::{AuditEntry, AuthUser, Database, LastPosition, StorageError, uuid_key};
+pub use storage::{
+    AuditEntry, AuthUser, Database, LastPosition, PermGroup, PermNode, StorageError, uuid_key,
+};
 
 use crate::core::event_bus::{CoreEvent, EventBus};
 
@@ -34,6 +40,7 @@ pub const MOD_ID: &str = "overload_core";
 pub struct OverloadAPI {
     sessions: Arc<SessionRegistry>,
     checks: Arc<ProtectionChecks>,
+    permissions: PermissionService,
     logger: Logger,
     events: EventBus,
     storage: OnceLock<Arc<Database>>,
@@ -50,6 +57,7 @@ impl OverloadAPI {
         Self {
             sessions: Arc::new(SessionRegistry::new()),
             checks: Arc::new(ProtectionChecks::new()),
+            permissions: PermissionService::new(),
             logger: Logger::new(),
             events: EventBus::new(),
             storage: OnceLock::new(),
@@ -62,6 +70,10 @@ impl OverloadAPI {
 
     pub fn checks(&self) -> &ProtectionChecks {
         &self.checks
+    }
+
+    pub fn permissions(&self) -> &PermissionService {
+        &self.permissions
     }
 
     pub fn logger(&self) -> &Logger {
@@ -127,5 +139,71 @@ impl OverloadAPI {
     /// Snapshot of blocked-action counters.
     pub fn stats(&self) -> BlockStats {
         self.checks.stats()
+    }
+
+    /// Resolves an online player, a cached profile, or a registered auth user by nickname.
+    pub fn resolve_player(&self, host: &dyn ServerHost, name: &str) -> Option<(u128, String)> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(session) = self
+            .sessions
+            .all()
+            .into_iter()
+            .find(|session| session.name.eq_ignore_ascii_case(name))
+        {
+            return Some((session.uuid, session.name));
+        }
+        if let Some(profile) = host.profile_by_name(name) {
+            return Some((profile.uuid, profile.name));
+        }
+        if let Ok(db) = self.storage() {
+            if let Ok(Some(found)) = db.auth_user_by_name(name) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Checks a node with wildcard support (`*`, `overload.*`, `overload.essentials.*`),
+    /// negative nodes (`-node`), group weights, inheritance, user nodes and bootstrap admins.
+    pub fn has_permission(&self, player: u128, node: &str) -> bool {
+        let node = node.trim();
+        if node.is_empty() {
+            return false;
+        }
+        if let Some(cached) = self.permissions.cached_permission(player, node) {
+            return cached;
+        }
+        let value = self.compute_permission(player, node);
+        self.permissions
+            .store_permission(player, node.to_owned(), value);
+        value
+    }
+
+    fn compute_permission(&self, player: u128, node: &str) -> bool {
+        if let Some(session) = self.sessions.get(player) {
+            if self.permissions.is_bootstrap_admin(&session.name) {
+                return true;
+            }
+        }
+        let Ok(db) = self.storage() else {
+            return false;
+        };
+        permissions::evaluate_permission(&db, player, node)
+    }
+
+    /// Highest-weight group prefix for the player, if any.
+    pub fn get_prefix(&self, player: u128) -> Option<String> {
+        if let Some(cached) = self.permissions.cached_prefix(player) {
+            return cached;
+        }
+        let value = self
+            .storage()
+            .ok()
+            .and_then(|db| permissions::evaluate_prefix(&db, player));
+        self.permissions.store_prefix(player, value.clone());
+        value
     }
 }

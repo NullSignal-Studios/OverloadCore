@@ -3,3 +3,4 @@
 pub mod antibot;
 pub mod antigrief;
 pub mod auth;
+pub mod perms;

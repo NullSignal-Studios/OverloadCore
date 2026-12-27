@@ -20,6 +20,7 @@ pub struct OverloadConfig {
     pub auth: AuthConfig,
     pub antibot: AntiBotConfig,
     pub antigrief: AntiGriefConfig,
+    pub perms: PermsConfig,
 }
 
 impl Default for OverloadConfig {
@@ -29,6 +30,22 @@ impl Default for OverloadConfig {
             auth: AuthConfig::default(),
             antibot: AntiBotConfig::default(),
             antigrief: AntiGriefConfig::default(),
+            perms: PermsConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PermsConfig {
+    /// Nicknames that pass every permission check (used to grant the first admin).
+    pub bootstrap_admins: Vec<String>,
+}
+
+impl Default for PermsConfig {
+    fn default() -> Self {
+        Self {
+            bootstrap_admins: Vec::new(),
         }
     }
 }
