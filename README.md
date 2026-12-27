@@ -28,8 +28,8 @@
 - `OverloadAPI` — фасад для модулей: сессии игроков и статус авторизации (`SessionRegistry`),
   проверки антибота/антиспама (`ProtectionChecks`), права (`has_permission`, `get_prefix`,
   `get_primary_group`),
-  экономика (`get_balance`, `deposit`, `withdraw`, `transfer`, `set_balance`, `top_balances`),
-  логгер, SQLite-хранилище.
+  экономика (`get_balance`, `format_balance`, `deposit`, `withdraw`, `transfer`, `set_balance`,
+  `top_balances`), логгер, SQLite-хранилище.
 - Хранилище: `<инстанс>/horizon-mod-data/overload_core/overload_core.db` (SQLite, WAL; таблицы
   `auth_users`, `player_last_pos`, `perm_groups`, `perm_nodes`, `perm_user_groups`, `eco_accounts`,
   `eco_transactions`, `essentials_spawn`, `essentials_homes`, `essentials_warps`, `co_logs`, `audit_log`,
@@ -89,8 +89,13 @@
   - `/baltop` — топ-10 балансов.
   Суммы вида `12.50` разбираются в целые центы без float; отрицательные суммы и суммы с более чем
   двумя знаками после запятой отклоняются.
-- API: `get_balance(player) -> i64`, `deposit/withdraw(player, amount_cents, reason) -> Result<i64, EconomyError>`,
+- API: `get_balance(player) -> i64`, `format_balance(cents) -> String`,
+  `deposit/withdraw(player, amount_cents, reason) -> Result<i64, EconomyError>`,
   `transfer(from, to, amount_cents, reason) -> Result<(), EconomyError>`, `set_balance`, `top_balances`.
+- Валюта (`[economy]`): `currency_name = "монет"`, `currency_symbol = "$"`,
+  `symbol_position = "prefix"` (`prefix` → `$100.50`, `suffix` → `100.50$`). Если символ пустой,
+  вместо него после суммы выводится `currency_name` (`100.50 монет`). `OverloadAPI::format_balance`
+  используется в `/bal`, `/baltop`, `/pay`, `/eco`, а также в `%balance%` и `[bal]` модуля `display`.
 
 ### `essentials` — спавн, дома, варпы, tpa, ЛС и префиксы
 - **Спавн:** таблица `essentials_spawn` (`id`, `dimension`, `x`, `y`, `z`, `yaw`, `pitch`, `updated_at`).
@@ -321,6 +326,11 @@ sidebar_lines = [
 ]
 chat_enabled = true
 chat_format = "%prefix% &f%player%&8: &f%message%"
+
+[economy]
+currency_name = "монет"         # валюта словами, если currency_symbol пустой
+currency_symbol = "$"           # символ валюты
+symbol_position = "prefix"      # "prefix" ($100.50) или "suffix" (100.50$)
 ```
 
 ## Сборка
@@ -519,7 +529,11 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   `[VIP] NoPerms: click (92, 143, -41, overworld) 0.00 Diamond x3 RED BOLD` (с цветами и
   bold-кодами); `/tab reload` без рестарта применил новые заголовки `RELOADED TAB`,
   `RELOADED` и строки sidebar, а `NoPerms` на `/display reload` получил отказ
-  (`overload.display.admin`).
+  (`overload.display.admin`);
+- `economy` (валюта): при дефолтных `[economy]` (`currency_symbol = "$"`, `symbol_position = "prefix"`)
+  `/bal` показал `$100.00`, `/eco give NoPerms 12.34` — `$12.34`, `/pay NoPerms 1.25` —
+  `$1.25`/`$98.75`, `/baltop` — `$110.75`, `$98.75`, `$13.59`; sidebar и `%balance%` показывают
+  `$98.75`, а `[bal]` в чате — `$13.59`.
 
 ## Git и GitHub
 

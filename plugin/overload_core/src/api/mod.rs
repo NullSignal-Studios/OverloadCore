@@ -12,7 +12,7 @@ pub mod text;
 
 use std::{
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 use mod_api::ServerHost;
@@ -37,6 +37,29 @@ use crate::core::event_bus::{CoreEvent, EventBus};
 /// Horizon mod id / package id. Also names the data folder `horizon-mod-data/overload_core/`.
 pub const MOD_ID: &str = "overload_core";
 
+#[derive(Clone, Debug)]
+struct CurrencySettings {
+    name: String,
+    symbol: String,
+    symbol_position: String,
+}
+
+impl Default for CurrencySettings {
+    fn default() -> Self {
+        Self {
+            name: "монет".into(),
+            symbol: "$".into(),
+            symbol_position: "prefix".into(),
+        }
+    }
+}
+
+fn format_cents_amount(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+}
+
 /// Shared services for every OverloadCore module.
 pub struct OverloadAPI {
     sessions: Arc<SessionRegistry>,
@@ -45,6 +68,7 @@ pub struct OverloadAPI {
     logger: Logger,
     events: EventBus,
     storage: OnceLock<Arc<Database>>,
+    currency: RwLock<CurrencySettings>,
 }
 
 impl Default for OverloadAPI {
@@ -62,6 +86,7 @@ impl OverloadAPI {
             logger: Logger::new(),
             events: EventBus::new(),
             storage: OnceLock::new(),
+            currency: RwLock::new(CurrencySettings::default()),
         }
     }
 
@@ -220,6 +245,45 @@ impl OverloadAPI {
         self.permissions
             .store_primary_group(player, value.clone());
         value
+    }
+
+    /// Applies the `[economy]` currency display settings (called by the economy module on enable).
+    pub fn configure_currency(&self, currency_name: &str, currency_symbol: &str, symbol_position: &str) {
+        let position = if symbol_position.trim().eq_ignore_ascii_case("suffix") {
+            "suffix"
+        } else {
+            "prefix"
+        };
+        let mut settings = self
+            .currency
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        settings.name = currency_name.trim().to_owned();
+        settings.symbol = currency_symbol.to_owned();
+        settings.symbol_position = position.to_owned();
+    }
+
+    /// Formats integer cents using `[economy]` currency settings: `currency_symbol` before or
+    /// after the amount according to `symbol_position` (`$100.50` / `100.50$`); when the symbol
+    /// is empty, `currency_name` is appended instead (`100.50 монет`).
+    pub fn format_balance(&self, cents: i64) -> String {
+        let amount = format_cents_amount(cents);
+        let settings = self
+            .currency
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if !settings.symbol.trim().is_empty() {
+            if settings.symbol_position == "suffix" {
+                format!("{amount}{}", settings.symbol)
+            } else {
+                format!("{}{amount}", settings.symbol)
+            }
+        } else if settings.name.is_empty() {
+            amount
+        } else {
+            format!("{amount} {}", settings.name)
+        }
     }
 
     /// Balance in integer cents (0 when the account has never been opened).

@@ -76,12 +76,6 @@ fn yellow(message: impl Into<String>) -> Text {
     colored(message, "yellow")
 }
 
-fn format_cents(cents: i64) -> String {
-    let sign = if cents < 0 { "-" } else { "" };
-    let abs = cents.unsigned_abs();
-    format!("{sign}{}.{:02}", abs / 100, abs % 100)
-}
-
 fn pretty_item_name(id: &str) -> String {
     let path = id.split_once(':').map_or(id, |(_, path)| path);
     let mut out = String::new();
@@ -227,7 +221,7 @@ fn build_context(
         name,
         prefix,
         group,
-        balance: format_cents(api.get_balance(uuid)),
+        balance: api.format_balance(api.get_balance(uuid)),
         online,
         tps: tps.to_owned(),
         ping: ping.to_string(),

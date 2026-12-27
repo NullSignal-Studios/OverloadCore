@@ -30,7 +30,9 @@
   клик схлопывается дебаунсом 50 мс, отказы пишутся в аудит не чаще раза в секунду).
 - `src/modules/perms/` — группы/ноды/wildcard/negative, кэш в `api/permissions.rs`; дефолтные группы
   `default` (базовые пользовательские ноды essentials) и `admin` (`*`); `bootstrap_admins` в конфиге.
-- `src/modules/economy/` — целые центы, `BEGIN IMMEDIATE`-транзакции, команды `/bal /pay /eco /baltop`.
+- `src/modules/economy/` — целые центы, `BEGIN IMMEDIATE`-транзакции, команды `/bal /pay /eco /baltop`;
+  секция `[economy]` (`currency_name`, `currency_symbol`, `symbol_position`) применяется в
+  `OverloadAPI::format_balance`, которую используют команды, `display` и будущий `ai_api`.
 - `src/modules/essentials/` — спавн, дома, варпы, `/tpa`/`/tpaccept`/`/tpdeny`, `/msg` (корни `msg`/`w`/`tell`
   заменяют vanilla через `replace_vanilla_commands`) и префиксы чата из `get_prefix`.
 - `src/modules/protect/` — `co_logs`: хуки только кладут записи в `mpsc`-очередь, фоновый поток

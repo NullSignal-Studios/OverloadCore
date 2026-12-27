@@ -30,7 +30,12 @@ impl OverloadModule for EconomyModule {
         "economy"
     }
 
-    fn on_enable(&self, _api: &OverloadAPI, _config: &OverloadConfig) -> Result<(), String> {
+    fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+        api.configure_currency(
+            &config.economy.currency_name,
+            &config.economy.currency_symbol,
+            &config.economy.symbol_position,
+        );
         Ok(())
     }
 
@@ -130,12 +135,6 @@ fn parse_cents(raw: &str, allow_zero: bool) -> Result<i64, String> {
     Ok(cents)
 }
 
-fn format_cents(cents: i64) -> String {
-    let sign = if cents < 0 { "-" } else { "" };
-    let abs = cents.unsigned_abs();
-    format!("{sign}{}.{:02}", abs / 100, abs % 100)
-}
-
 fn economy_error(error: EconomyError) -> String {
     match error {
         EconomyError::InvalidAmount => "Сумма должна быть больше нуля.".into(),
@@ -207,7 +206,7 @@ fn handle_balance(
     } else {
         return vec![plain("Использование: /bal [player]")];
     };
-    let balance = format_cents(api.get_balance(target_uuid));
+    let balance = api.format_balance(api.get_balance(target_uuid));
     if explicit.is_some() {
         vec![green(format!("Баланс {target_name}: {balance}"))]
     } else {
@@ -259,14 +258,14 @@ fn handle_pay(
                     host,
                     green(format!(
                         "Вам перевёл {sender_name}: {}.",
-                        format_cents(cents)
+                        api.format_balance(cents)
                     )),
                 );
             }
-            let balance = format_cents(api.get_balance(from_uuid));
+            let balance = api.format_balance(api.get_balance(from_uuid));
             vec![green(format!(
                 "Переведено {to_name}: {}. Ваш баланс: {balance}.",
-                format_cents(cents)
+                api.format_balance(cents)
             ))]
         }
         Err(error) => vec![red(economy_error(error))],
@@ -324,8 +323,8 @@ fn handle_eco(
             };
             vec![green(format!(
                 "{verb} {name}: {}. Баланс: {}.",
-                format_cents(cents),
-                format_cents(balance)
+                api.format_balance(cents),
+                api.format_balance(balance)
             ))]
         }
         Err(error) => vec![red(economy_error(error))],
@@ -342,7 +341,7 @@ fn handle_baltop(api: &OverloadAPI) -> Vec<Text> {
         lines.push(plain(format!(
             "{}. {name} — {}",
             index + 1,
-            format_cents(cents)
+            api.format_balance(cents)
         )));
     }
     lines

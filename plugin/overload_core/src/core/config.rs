@@ -24,6 +24,7 @@ pub struct OverloadConfig {
     pub essentials: EssentialsConfig,
     pub protect: ProtectConfig,
     pub display: DisplayConfig,
+    pub economy: EconomyConfig,
 }
 
 impl Default for OverloadConfig {
@@ -37,6 +38,28 @@ impl Default for OverloadConfig {
             essentials: EssentialsConfig::default(),
             protect: ProtectConfig::default(),
             display: DisplayConfig::default(),
+            economy: EconomyConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EconomyConfig {
+    /// Currency word used after the amount when `currency_symbol` is empty.
+    pub currency_name: String,
+    /// Currency symbol shown before or after the amount.
+    pub currency_symbol: String,
+    /// Where the symbol goes: `"prefix"` (`$100.50`) or `"suffix"` (`100.50$`).
+    pub symbol_position: String,
+}
+
+impl Default for EconomyConfig {
+    fn default() -> Self {
+        Self {
+            currency_name: "монет".into(),
+            currency_symbol: "$".into(),
+            symbol_position: "prefix".into(),
         }
     }
 }
