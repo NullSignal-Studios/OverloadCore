@@ -916,6 +916,15 @@ pub fn on_player_commands_sent(api: &OverloadAPI, event: &mut PlayerCommandsSent
                 || api.has_permission(uuid, "overload.protect.rollback")
         }
         "display" | "tab" => api.has_permission(uuid, "overload.display.admin"),
+        "menu" | "hub" => api.has_permission(uuid, "overload.menus.use"),
+        "shop" => {
+            api.has_permission(uuid, "overload.shop.use")
+                || api.has_permission(uuid, "overload.shop.admin")
+        }
+        "ah" => {
+            api.has_permission(uuid, "overload.auction.use")
+                || api.has_permission(uuid, "overload.auction.sell")
+        }
         "setspawn" => api.has_permission(uuid, "overload.essentials.setspawn"),
         "setwarp" | "delwarp" => api.has_permission(uuid, "overload.essentials.warp.admin"),
         _ => true,
@@ -996,6 +1005,43 @@ pub fn on_tab_complete(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut
     };
 
     match (root, context.len()) {
+        (Some("menu" | "hub"), _) => {}
+        (Some("shop"), 1) => {
+            if api.has_permission(uuid, "overload.shop.admin") {
+                prefix_candidates(vec!["reload".to_owned()], "Перечитать каталог магазина", true);
+            }
+        }
+        (Some("ah"), 1) => {
+            if api.has_permission(uuid, "overload.auction.sell") {
+                prefix_candidates(
+                    vec!["sell".to_owned()],
+                    "Выставить предмет из основной руки: /ah sell <цена>",
+                    true,
+                );
+            }
+            if api.has_permission(uuid, "overload.auction.use")
+                || api.has_permission(uuid, "overload.auction.sell")
+            {
+                prefix_candidates(
+                    vec!["cancel".to_owned()],
+                    "Снять свой лот: /ah cancel <id>",
+                    true,
+                );
+            }
+        }
+        (Some("ah"), 2) if context[1] == "cancel" => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_secs() as i64)
+                .unwrap_or(0);
+            let listings = api.auction_listings_by_seller(uuid, now);
+            for listing in listings.into_iter().take(20) {
+                let text = listing.id.to_string();
+                if partial_lower.is_empty() || text.starts_with(&partial_lower) {
+                    candidates.push((text, "Ваш лот"));
+                }
+            }
+        }
         (Some("home"), 1) | (Some("delhome"), 1) => {
             if let Ok(db) = api.storage() {
                 if let Ok(homes) = db.essentials_homes(uuid) {

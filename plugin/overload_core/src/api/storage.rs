@@ -280,6 +280,107 @@ impl From<StorageError> for EconomyError {
     }
 }
 
+/// One row of `auction_listings` (player auction house lot).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuctionListing {
+    pub id: i64,
+    pub seller_uuid: u128,
+    pub seller_name: String,
+    pub item_id: String,
+    pub item_count: u32,
+    /// Vanilla item JSON (`ItemStack.OPTIONAL_CODEC`) with components, or `None` for a plain item.
+    pub item_data: Option<String>,
+    pub price_cents: i64,
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// `active`, `sold`, `cancelled` or `expired`.
+    pub status: String,
+    pub buyer_uuid: Option<u128>,
+    pub buyer_name: Option<String>,
+    /// Whether the item was returned to the seller (cancelled/expired lots).
+    pub returned: bool,
+    /// Whether the seller already received the offline-sale chat notification.
+    pub seller_notified: bool,
+    pub tax_cents: i64,
+    pub net_cents: i64,
+}
+
+/// Result of one atomic auction purchase (`BEGIN IMMEDIATE`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuctionPurchase {
+    pub listing: AuctionListing,
+    pub tax_cents: i64,
+    pub net_cents: i64,
+    pub buyer_balance_cents: i64,
+    pub seller_balance_cents: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuctionError {
+    NotFound,
+    NotActive,
+    Expired,
+    OwnListing,
+    InsufficientFunds,
+    LimitReached,
+    Forbidden,
+    AlreadyReturned,
+    Overflow,
+    Storage(String),
+}
+
+impl fmt::Display for AuctionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("listing not found"),
+            Self::NotActive => f.write_str("listing is not active"),
+            Self::Expired => f.write_str("listing has expired"),
+            Self::OwnListing => f.write_str("cannot buy own listing"),
+            Self::InsufficientFunds => f.write_str("insufficient funds"),
+            Self::LimitReached => f.write_str("active listing limit reached"),
+            Self::Forbidden => f.write_str("not the listing seller"),
+            Self::AlreadyReturned => f.write_str("listing already returned"),
+            Self::Overflow => f.write_str("balance overflow"),
+            Self::Storage(message) => write!(f, "storage error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for AuctionError {}
+
+const AUCTION_COLUMNS: &str = "id, seller_uuid, seller_name, item_id, item_count, item_data, \
+     price_cents, created_at, expires_at, status, buyer_uuid, buyer_name, returned, \
+     seller_notified, tax_cents, net_cents";
+
+fn auction_listing_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuctionListing> {
+    let seller_uuid: String = row.get(1)?;
+    let buyer_uuid: Option<String> = row.get(10)?;
+    Ok(AuctionListing {
+        id: row.get(0)?,
+        seller_uuid: u128::from_str_radix(&seller_uuid, 16).unwrap_or(0),
+        seller_name: row.get(2)?,
+        item_id: row.get(3)?,
+        item_count: row.get::<_, i64>(4)?.clamp(1, i64::from(u32::MAX)) as u32,
+        item_data: row.get(5)?,
+        price_cents: row.get(6)?,
+        created_at: row.get(7)?,
+        expires_at: row.get(8)?,
+        status: row.get(9)?,
+        buyer_uuid: buyer_uuid.and_then(|text| u128::from_str_radix(&text, 16).ok()),
+        buyer_name: row.get(11)?,
+        returned: row.get::<_, i64>(12)? != 0,
+        seller_notified: row.get::<_, i64>(13)? != 0,
+        tax_cents: row.get(14)?,
+        net_cents: row.get(15)?,
+    })
+}
+
+fn auction_fetch(conn: &Connection, id: i64) -> Result<Option<AuctionListing>, rusqlite::Error> {
+    let sql = format!("SELECT {AUCTION_COLUMNS} FROM auction_listings WHERE id = ?1");
+    conn.query_row(&sql, params![id], auction_listing_row)
+        .optional()
+}
+
 /// A thread-safe SQLite database in the mod's own data folder.
 pub struct Database {
     conn: Mutex<Connection>,
@@ -397,6 +498,28 @@ impl Database {
                  created_by TEXT,
                  created_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS auction_listings (
+                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                 seller_uuid     TEXT NOT NULL,
+                 seller_name     TEXT NOT NULL,
+                 item_id         TEXT NOT NULL,
+                 item_count      INTEGER NOT NULL,
+                 item_data       TEXT,
+                 price_cents     INTEGER NOT NULL CHECK (price_cents > 0),
+                 created_at      INTEGER NOT NULL,
+                 expires_at      INTEGER NOT NULL,
+                 status          TEXT NOT NULL DEFAULT 'active',
+                 buyer_uuid      TEXT,
+                 buyer_name      TEXT,
+                 returned        INTEGER NOT NULL DEFAULT 0,
+                 seller_notified INTEGER NOT NULL DEFAULT 0,
+                 tax_cents       INTEGER NOT NULL DEFAULT 0,
+                 net_cents       INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_auction_status_expires
+                 ON auction_listings(status, expires_at);
+             CREATE INDEX IF NOT EXISTS idx_auction_seller
+                 ON auction_listings(seller_uuid, status);
              CREATE TABLE IF NOT EXISTS co_logs (
                  id          INTEGER PRIMARY KEY AUTOINCREMENT,
                  ts          INTEGER NOT NULL,
@@ -676,6 +799,10 @@ impl Database {
             "overload.essentials.tpaccept",
             "overload.essentials.tpdeny",
             "overload.essentials.msg",
+            "overload.menus.use",
+            "overload.shop.use",
+            "overload.auction.use",
+            "overload.auction.sell",
         ];
         for node in DEFAULT_NODES {
             tx.execute(
@@ -1205,6 +1332,499 @@ impl Database {
             }
         }
         Ok(entries)
+    }
+
+    // --- auction house ------------------------------------------------------------------------
+
+    /// Marks every active lot past `now` as `expired`.
+    pub fn auction_expire(&self, now: i64) -> Result<usize, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin auction expire", e))?;
+        let changed = tx
+            .execute(
+                "UPDATE auction_listings SET status = 'expired'
+                 WHERE status = 'active' AND expires_at <= ?1",
+                params![now],
+            )
+            .map_err(|e| db_error("expire auction listings", e))?;
+        tx.commit()
+            .map_err(|e| db_error("commit auction expire", e))?;
+        Ok(changed)
+    }
+
+    /// Creates a new active lot after expiring stale ones and enforcing `max_per_player`
+    /// (`0` disables the limit). The item was already taken from the seller by the caller.
+    pub fn auction_create(
+        &self,
+        seller_uuid: u128,
+        seller_name: &str,
+        item_id: &str,
+        item_count: u32,
+        item_data: Option<&str>,
+        price_cents: i64,
+        duration_secs: u64,
+        max_per_player: usize,
+    ) -> Result<AuctionListing, AuctionError> {
+        if price_cents <= 0 {
+            return Err(AuctionError::Storage("invalid price".into()));
+        }
+        let now = unix_now();
+        let expires_at =
+            now.saturating_add(i64::try_from(duration_secs.max(1)).unwrap_or(i64::MAX / 2));
+        let seller_key = uuid_key(seller_uuid);
+        let mut conn = self
+            .lock()
+            .map_err(|e| AuctionError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| AuctionError::Storage(format!("begin auction create: {e}")))?;
+        tx.execute(
+            "UPDATE auction_listings SET status = 'expired'
+             WHERE status = 'active' AND expires_at <= ?1",
+            params![now],
+        )
+        .map_err(|e| AuctionError::Storage(format!("expire auction listings: {e}")))?;
+        let active: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM auction_listings
+                 WHERE seller_uuid = ?1 AND status = 'active' AND expires_at > ?2",
+                params![seller_key.as_str(), now],
+                |row| row.get(0),
+            )
+            .map_err(|e| AuctionError::Storage(format!("count auction listings: {e}")))?;
+        if max_per_player > 0 && active >= max_per_player as i64 {
+            return Err(AuctionError::LimitReached);
+        }
+        tx.execute(
+            "INSERT INTO auction_listings
+                (seller_uuid, seller_name, item_id, item_count, item_data, price_cents,
+                 created_at, expires_at, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'active')",
+            params![
+                seller_key.as_str(),
+                seller_name,
+                item_id,
+                i64::from(item_count.max(1)),
+                item_data,
+                price_cents,
+                now,
+                expires_at
+            ],
+        )
+        .map_err(|e| AuctionError::Storage(format!("insert auction listing: {e}")))?;
+        let id = tx.last_insert_rowid();
+        tx.commit()
+            .map_err(|e| AuctionError::Storage(format!("commit auction create: {e}")))?;
+        Ok(AuctionListing {
+            id,
+            seller_uuid,
+            seller_name: seller_name.to_owned(),
+            item_id: item_id.to_owned(),
+            item_count: item_count.max(1),
+            item_data: item_data.map(str::to_owned),
+            price_cents,
+            created_at: now,
+            expires_at,
+            status: "active".into(),
+            buyer_uuid: None,
+            buyer_name: None,
+            returned: false,
+            seller_notified: false,
+            tax_cents: 0,
+            net_cents: 0,
+        })
+    }
+
+    /// Atomically buys an active lot in one `BEGIN IMMEDIATE` transaction: re-checks
+    /// `status = 'active'` and expiry, refuses self-purchase, debits the buyer, credits the
+    /// seller with `price - tax`, marks the lot `sold`, and writes both `eco_transactions` rows.
+    pub fn auction_buy(
+        &self,
+        listing_id: i64,
+        buyer_uuid: u128,
+        buyer_name: &str,
+        tax_percent: f64,
+    ) -> Result<AuctionPurchase, AuctionError> {
+        let mut conn = self
+            .lock()
+            .map_err(|e| AuctionError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| AuctionError::Storage(format!("begin auction buy: {e}")))?;
+        let Some(listing) = auction_fetch(&tx, listing_id)
+            .map_err(|e| AuctionError::Storage(format!("read auction listing: {e}")))?
+        else {
+            return Err(AuctionError::NotFound);
+        };
+        if listing.status != "active" {
+            return Err(if listing.status == "expired" {
+                AuctionError::Expired
+            } else {
+                AuctionError::NotActive
+            });
+        }
+        let now = unix_now();
+        if listing.expires_at <= now {
+            tx.execute(
+                "UPDATE auction_listings SET status = 'expired'
+                 WHERE id = ?1 AND status = 'active'",
+                params![listing_id],
+            )
+            .map_err(|e| AuctionError::Storage(format!("expire auction listing: {e}")))?;
+            tx.commit()
+                .map_err(|e| AuctionError::Storage(format!("commit auction expire: {e}")))?;
+            return Err(AuctionError::Expired);
+        }
+        if listing.seller_uuid == buyer_uuid {
+            return Err(AuctionError::OwnListing);
+        }
+        let price = listing.price_cents;
+        if price <= 0 {
+            return Err(AuctionError::Storage("invalid listing price".into()));
+        }
+        let rate = if tax_percent.is_finite() {
+            tax_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let tax_cents = (((price as f64) * rate / 100.0).round() as i64).clamp(0, price);
+        let net_cents = price - tax_cents;
+        let buyer_key = uuid_key(buyer_uuid);
+        let seller_key = uuid_key(listing.seller_uuid);
+        let buyer_balance: Option<i64> = tx
+            .query_row(
+                "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+                params![buyer_key.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| AuctionError::Storage(format!("read buyer balance: {e}")))?;
+        let Some(buyer_balance) = buyer_balance else {
+            return Err(AuctionError::InsufficientFunds);
+        };
+        if buyer_balance < price {
+            return Err(AuctionError::InsufficientFunds);
+        }
+        let new_buyer = buyer_balance - price;
+        let seller_balance: i64 = if net_cents > 0 {
+            tx.execute(
+                "INSERT OR IGNORE INTO eco_accounts (player_uuid, balance_cents) VALUES (?1, 0)",
+                params![seller_key.as_str()],
+            )
+            .map_err(|e| AuctionError::Storage(format!("create seller account: {e}")))?;
+            tx.query_row(
+                "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+                params![seller_key.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| AuctionError::Storage(format!("read seller balance: {e}")))?
+        } else {
+            tx.query_row(
+                "SELECT balance_cents FROM eco_accounts WHERE player_uuid = ?1",
+                params![seller_key.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| AuctionError::Storage(format!("read seller balance: {e}")))?
+            .unwrap_or(0)
+        };
+        let new_seller = seller_balance
+            .checked_add(net_cents)
+            .ok_or(AuctionError::Overflow)?;
+        tx.execute(
+            "UPDATE eco_accounts SET balance_cents = ?2 WHERE player_uuid = ?1",
+            params![buyer_key.as_str(), new_buyer],
+        )
+        .map_err(|e| AuctionError::Storage(format!("debit buyer: {e}")))?;
+        if net_cents > 0 {
+            tx.execute(
+                "UPDATE eco_accounts SET balance_cents = ?2 WHERE player_uuid = ?1",
+                params![seller_key.as_str(), new_seller],
+            )
+            .map_err(|e| AuctionError::Storage(format!("credit seller: {e}")))?;
+        }
+        let changed = tx
+            .execute(
+                "UPDATE auction_listings
+                 SET status = 'sold', buyer_uuid = ?2, buyer_name = ?3, tax_cents = ?4, net_cents = ?5
+                 WHERE id = ?1 AND status = 'active'",
+                params![
+                    listing_id,
+                    buyer_key.as_str(),
+                    buyer_name,
+                    tax_cents,
+                    net_cents
+                ],
+            )
+            .map_err(|e| AuctionError::Storage(format!("mark listing sold: {e}")))?;
+        if changed != 1 {
+            return Err(AuctionError::NotActive);
+        }
+        tx.execute(
+            "INSERT INTO eco_transactions (time, kind, from_uuid, to_uuid, amount_cents, reason)
+             VALUES (?1, 'withdraw', ?2, NULL, ?3, ?4)",
+            params![
+                now,
+                buyer_key.as_str(),
+                price,
+                format!(
+                    "auction buy #{} {} x{}",
+                    listing.id, listing.item_id, listing.item_count
+                )
+            ],
+        )
+        .map_err(|e| AuctionError::Storage(format!("log buyer withdrawal: {e}")))?;
+        if net_cents > 0 {
+            tx.execute(
+                "INSERT INTO eco_transactions (time, kind, from_uuid, to_uuid, amount_cents, reason)
+                 VALUES (?1, 'deposit', NULL, ?2, ?3, ?4)",
+                params![
+                    now,
+                    seller_key.as_str(),
+                    net_cents,
+                    format!(
+                        "auction sale #{} {} x{} (tax {})",
+                        listing.id, listing.item_id, listing.item_count, tax_cents
+                    )
+                ],
+            )
+            .map_err(|e| AuctionError::Storage(format!("log seller payout: {e}")))?;
+        }
+        tx.commit()
+            .map_err(|e| AuctionError::Storage(format!("commit auction buy: {e}")))?;
+        let sold = AuctionListing {
+            status: "sold".into(),
+            buyer_uuid: Some(buyer_uuid),
+            buyer_name: Some(buyer_name.to_owned()),
+            tax_cents,
+            net_cents,
+            ..listing
+        };
+        Ok(AuctionPurchase {
+            listing: sold,
+            tax_cents,
+            net_cents,
+            buyer_balance_cents: new_buyer,
+            seller_balance_cents: new_seller,
+        })
+    }
+
+    /// Cancels an active lot or claims an expired one for its seller, atomically marking it
+    /// returned so the item can never be released twice.
+    pub fn auction_release(
+        &self,
+        listing_id: i64,
+        seller_uuid: u128,
+    ) -> Result<AuctionListing, AuctionError> {
+        let mut conn = self
+            .lock()
+            .map_err(|e| AuctionError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| AuctionError::Storage(format!("begin auction release: {e}")))?;
+        let Some(listing) = auction_fetch(&tx, listing_id)
+            .map_err(|e| AuctionError::Storage(format!("read auction listing: {e}")))?
+        else {
+            return Err(AuctionError::NotFound);
+        };
+        if listing.seller_uuid != seller_uuid {
+            return Err(AuctionError::Forbidden);
+        }
+        if listing.status == "sold" {
+            return Err(AuctionError::NotActive);
+        }
+        if listing.returned {
+            return Err(AuctionError::AlreadyReturned);
+        }
+        let now = unix_now();
+        let new_status = match listing.status.as_str() {
+            "active" => {
+                if listing.expires_at <= now {
+                    "expired"
+                } else {
+                    "cancelled"
+                }
+            }
+            "expired" => "expired",
+            _ => return Err(AuctionError::NotActive),
+        };
+        tx.execute(
+            "UPDATE auction_listings SET status = ?2, returned = 1
+             WHERE id = ?1 AND returned = 0",
+            params![listing_id, new_status],
+        )
+        .map_err(|e| AuctionError::Storage(format!("release auction listing: {e}")))?;
+        tx.commit()
+            .map_err(|e| AuctionError::Storage(format!("commit auction release: {e}")))?;
+        Ok(AuctionListing {
+            status: new_status.to_owned(),
+            returned: true,
+            ..listing
+        })
+    }
+
+    pub fn auction_listing(&self, id: i64) -> Result<Option<AuctionListing>, StorageError> {
+        let conn = self.lock()?;
+        auction_fetch(&conn, id).map_err(|e| db_error("read auction listing", e))
+    }
+
+    pub fn auction_count_active(&self, now: i64) -> Result<i64, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM auction_listings
+             WHERE status = 'active' AND expires_at > ?1",
+            params![now],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("count active auction listings", e))
+    }
+
+    pub fn auction_list_active(
+        &self,
+        now: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<AuctionListing>, StorageError> {
+        let conn = self.lock()?;
+        let sql = format!(
+            "SELECT {AUCTION_COLUMNS} FROM auction_listings
+             WHERE status = 'active' AND expires_at > ?1
+             ORDER BY id DESC LIMIT ?2 OFFSET ?3"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| db_error("prepare active auction listings", e))?;
+        let rows = stmt
+            .query_map(
+                params![now, i64::from(limit.max(1)), i64::from(offset)],
+                auction_listing_row,
+            )
+            .map_err(|e| db_error("query active auction listings", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_error("read active auction listing", e))?);
+        }
+        Ok(out)
+    }
+
+    /// Active lots plus expired-but-unclaimed lots of one seller.
+    pub fn auction_listings_by_seller(
+        &self,
+        seller_uuid: u128,
+        now: i64,
+    ) -> Result<Vec<AuctionListing>, StorageError> {
+        let conn = self.lock()?;
+        let sql = format!(
+            "SELECT {AUCTION_COLUMNS} FROM auction_listings
+             WHERE seller_uuid = ?1
+               AND ((status = 'active' AND expires_at > ?2)
+                    OR (status = 'expired' AND returned = 0))
+             ORDER BY id DESC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| db_error("prepare seller auction listings", e))?;
+        let rows = stmt
+            .query_map(params![uuid_key(seller_uuid), now], auction_listing_row)
+            .map_err(|e| db_error("query seller auction listings", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_error("read seller auction listing", e))?);
+        }
+        Ok(out)
+    }
+
+    /// Sold lots whose seller has not yet received the sale notification.
+    pub fn auction_pending_sales(
+        &self,
+        seller_uuid: u128,
+    ) -> Result<Vec<AuctionListing>, StorageError> {
+        let conn = self.lock()?;
+        let sql = format!(
+            "SELECT {AUCTION_COLUMNS} FROM auction_listings
+             WHERE seller_uuid = ?1 AND status = 'sold' AND seller_notified = 0
+             ORDER BY id ASC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| db_error("prepare pending auction sales", e))?;
+        let rows = stmt
+            .query_map(params![uuid_key(seller_uuid)], auction_listing_row)
+            .map_err(|e| db_error("query pending auction sales", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_error("read pending auction sale", e))?);
+        }
+        Ok(out)
+    }
+
+    pub fn auction_mark_seller_notified(&self, ids: &[i64]) -> Result<(), StorageError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin auction notify", e))?;
+        for id in ids {
+            tx.execute(
+                "UPDATE auction_listings SET seller_notified = 1 WHERE id = ?1",
+                params![*id],
+            )
+            .map_err(|e| db_error("mark auction notified", e))?;
+        }
+        tx.commit()
+            .map_err(|e| db_error("commit auction notify", e))?;
+        Ok(())
+    }
+
+    /// Lists lots for diagnostics (`GET /api/v1/auction/listings`). `status = None` or
+    /// `Some("all")` returns every state; `Some("active")` excludes lots past expiry.
+    pub fn auction_listings_filtered(
+        &self,
+        status: Option<&str>,
+        seller_uuid: Option<u128>,
+        now: i64,
+        limit: u32,
+    ) -> Result<Vec<AuctionListing>, StorageError> {
+        let conn = self.lock()?;
+        let mut sql = format!("SELECT {AUCTION_COLUMNS} FROM auction_listings");
+        let mut clauses: Vec<&str> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        match status {
+            Some("active") => {
+                clauses.push("status = 'active' AND expires_at > ?");
+                values.push(Value::Integer(now));
+            }
+            Some("all") | None => {}
+            Some(other) => {
+                clauses.push("status = ?");
+                values.push(Value::Text(other.to_owned()));
+            }
+        }
+        if let Some(seller) = seller_uuid {
+            clauses.push("seller_uuid = ?");
+            values.push(Value::Text(uuid_key(seller)));
+        }
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY id DESC LIMIT ?");
+        values.push(Value::Integer(i64::from(limit.max(1))));
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| db_error("prepare auction listings", e))?;
+        let rows = stmt
+            .query_map(params_from_iter(values.iter()), auction_listing_row)
+            .map_err(|e| db_error("query auction listings", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_error("read auction listing", e))?);
+        }
+        Ok(out)
     }
 
     fn validate_position(position: &LastPosition) -> Result<(), StorageError> {

@@ -13,10 +13,11 @@ use std::sync::{Arc, OnceLock};
 use mod_api::{
     AttackEntityEvent, BlockChangedByEvent, BreakBlockEvent, ConnectionAcceptedEvent,
     ContainerClickEvent, ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
-    ItemTossEvent, LeftClickBlockEvent, LevelHost, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
-    PlayerCommandsSentEvent, PlayerContainerCloseEvent, PlayerContainerOpenEvent,
-    PlayerLeavingEvent, PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    PlayerMoveEvent, PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
+    ItemTossEvent, LeftClickBlockEvent, LevelHost, MenuClickedEvent, MenuClosedEvent,
+    PlayerClientLoadedWorldEvent, PlayerCommandEvent, PlayerCommandsSentEvent,
+    PlayerContainerCloseEvent, PlayerContainerOpenEvent, PlayerLeavingEvent,
+    PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent,
+    PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
     ReplaceVanillaCommandsEvent, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent,
     ServerChatEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent, ServerTickEvent,
     ServerTickPhase, ServerboundPacketEvent, TabCompleteEvent, UseItemOnBlockEvent,
@@ -43,6 +44,9 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::essentials::ESSENTIALS,
             &crate::modules::protect::PROTECT,
             &crate::modules::display::DISPLAY,
+            &crate::modules::menus::MENUS,
+            &crate::modules::shop::SHOP,
+            &crate::modules::auction::AUCTION,
             &crate::modules::ai_api::AI_API,
             &crate::modules::antibot::ANTIBOT,
             &crate::modules::antigrief::ANTIGRIEF,
@@ -194,6 +198,9 @@ impl Hooks for OverloadCore {
         crate::modules::essentials::register_commands(event);
         crate::modules::protect::register_commands(event);
         crate::modules::display::register_commands(event);
+        crate::modules::menus::register_commands(event);
+        crate::modules::shop::register_commands(event);
+        crate::modules::auction::register_commands(event);
     }
 
     fn replace_vanilla_commands(
@@ -250,7 +257,31 @@ impl Hooks for OverloadCore {
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
-        crate::modules::display::run_mod_command(host, rt.api(), event)
+        let flow = crate::modules::display::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        let flow = crate::modules::menus::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        let flow = crate::modules::shop::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::auction::run_mod_command(host, rt.api(), event)
+    }
+
+    // --- virtual menus ----------------------------------------------------------------------
+
+    fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
+        if let Some(rt) = runtime() {
+            crate::modules::menus::on_menu_clicked(host, rt.api(), event);
+        }
+    }
+
+    fn menu_closed(&self, _host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
+        crate::modules::menus::on_menu_closed(event);
     }
 
     // --- interactions -----------------------------------------------------------------------

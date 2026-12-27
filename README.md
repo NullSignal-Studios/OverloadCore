@@ -1,11 +1,12 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и девять модулей: `auth` (регистрация/вход), `perms` (группы и права),
+Ядро с реестром модулей и двенадцать модулей: `auth` (регистрация/вход), `perms` (группы и права),
 `economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
 `protect` (асинхронный блок-лог, поиск, откат и восстановление), `display` (Tab, sidebar и
-интерактивный чат), `ai_api` (локальный Control Plane и MCP stdio-мост), `antibot` (лимиты
-подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
+интерактивный чат), `menus` (виртуальные GUI-меню и `/menu`), `shop` (серверный магазин `/shop`),
+`auction` (аукцион игроков `/ah`), `ai_api` (локальный Control Plane и MCP stdio-мост), `antibot`
+(лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -198,6 +199,81 @@
   количество без полного component patch (`components = None`). Hover/click и hex-цвета
   поддерживаются `TextStyle`/`TextClick`/`TextHover` нативно.
 
+### `menus` — виртуальные GUI-меню и `/menu`
+- **API 26.4.1:** `host.open_menu(uuid, rows, title, items, MenuReplace::CloseFirst)` открывает обычное
+  сундучное меню 9x1..9x6 без блока; `host.menu_set_items(uuid, window, items)` перерисовывает его без
+  переоткрытия; `host.close_menu(uuid)` закрывает; хуки `menu_clicked(uuid, window, slot, button, mode)` и
+  `menu_closed(uuid, window)` приходят на сервер. Движок для таких меню **не перемещает предметы ни при
+  каком клике** (включая shift-клик, `mode == 1`): декоративные иконки нельзя забрать, выбросить или
+  перетащить, клики по инвентарю ниже меню (`slot >= rows * 9`) игнорируются.
+- **Внутренний слой:** реестр `(uuid, window) -> владелец меню` (`Hub`, `Shop`, `Auction`) и маршрутизация
+  кликов в `menus::on_menu_clicked`; общие хелперы иконок (`ItemStack::set_display` с
+  `minecraft:custom_name`/`minecraft:lore`, отключённый курсив), rich-текста (`api::text::rich`:
+  `&`-коды, `&#RRGGBB`, `<g:…>…</g>`) и планирования инвентаря (36 основных слотов).
+- **`/menu` (алиас `/hub`)** — право `overload.menus.use` (выдано группе `default`). Меню 9x5 с
+  градиентным заголовком `OVERLOAD` в палитре `[display]`: **Магазин** (открывает `/shop`), **Аукцион**
+  (открывает `/ah`), **Дома** (`/homes`), **Варпы** (`/warps`), **Спавн** (`/spawn`) — команда
+  выполняется от имени игрока через `EntityRef::run_command`, а **Баланс** показывает
+  `OverloadAPI::format_balance` в lore и по нажатию в чате.
+- **Клики:** `mode = 0` + `button = 0` — ЛКМ, `button = 1` — ПКМ, `mode = 1` (shift-клик) трактуется как
+  ЛКМ; прочие режимы (swap/throw/drag) игнорируются. Все операции с инвентарём идут внутри
+  `host.transaction`, поэтому при отказе БД/баланса изменения слотов откатываются.
+
+### `shop` — серверный магазин `/shop`
+- **Каталог в `config.toml`:** `[shop]` (`enabled`, `buy_quantity`, `sell_quantity`) и
+  `[[shop.categories]]` / `[[shop.categories.items]]` (`id`, `title`, `icon`; у товара `id`, `name`,
+  `buy_price`, `sell_price`; `0.0` отключает покупку/продажу). Дефолт: **Блоки** (камень, дубовые доски,
+  стекло, булыжник), **Ресурсы** (уголь, железо, золото, алмаз), **Еда** (хлеб, жареная говядина,
+  золотое яблоко). Цены в конфиге — в десятичных единицах валюты, в коде строго целые центы
+  (`(price * 100).round()`), вывод — через `OverloadAPI::format_balance`.
+- **GUI:** `/shop` (право `overload.shop.use`, группа `default`) — меню категорий, клик открывает
+  категорию с товарами, иконка «Назад» возвращает к категориям. В lore товара: цена покупки/продажи,
+  текущий баланс, подсказки ЛКМ/ПКМ; после сделки меню обновляется через `menu_set_items`.
+- **Сделка:** ЛКМ (и shift-клик) — купить `buy_quantity` (по умолчанию x1), ПКМ — продать `sell_quantity`
+  (по умолчанию x1), если продажа разрешена и в инвентаре есть нужное количество обычных предметов.
+  Проверки: достаточно места в 36 слотах инвентаря (симуляция стакинга), достаточно средств
+  (`api.withdraw`), достаточно предметов (`remove_updates`). Списание/начисление идут через
+  `OverloadAPI::withdraw`/`deposit` (`BEGIN IMMEDIATE`), записи `eco_transactions` — `withdraw`/`deposit`
+  с причиной `shop buy|sell <item> xN`; выдача/изъятие предметов — `player.set_inventory_slot` внутри
+  `host.transaction`, так что отказ баланса отменяет изменение инвентаря.
+- **Команды:** `/shop`, `/shop reload` (право `overload.shop.admin`, консоль разрешена) — перечитывает
+  `config.toml` и применяет секцию `[shop]` без рестарта; при ошибке каталога прежний каталог
+  сохраняется (при старте ошибка отключает модуль и пишется в лог).
+
+### `auction` — аукцион игроков `/ah`
+- **Таблица `auction_listings`:** `id AUTOINCREMENT`, `seller_uuid`, `seller_name`, `item_id`,
+  `item_count`, `item_data` (JSON `ItemStack.OPTIONAL_CODEC` через `item_to_json`/`item_from_json`,
+  включая components), `price_cents`, `created_at`, `expires_at`, `status`
+  (`active|sold|cancelled|expired`) плюс служебные `buyer_uuid`, `buyer_name`, `returned`,
+  `seller_notified`, `tax_cents`, `net_cents` для защиты от повторной выдачи и оффлайн-уведомлений.
+- **Конфиг `[auction]`:** `enabled`, `max_listings_per_player = 5`, `listing_duration_hours = 48`,
+  `tax_percent = 5.0`, `min_price = 1.0`, `max_price = 1000000.0`.
+- **Команды и права:** `/ah` — GUI активных лотов (6 строк, 45 лотов на страницу, листание
+  «Назад»/«Вперёд» без переоткрытия, кнопка «Мои лоты»), право `overload.auction.use`;
+  `/ah sell <price>` — выставляет весь стак из основной руки (`overload.auction.sell`, лимит активных
+  лотов, диапазон цены, непустая рука; предмет забирается из руки в `host.transaction` и
+  сериализуется в `item_data`); `/ah cancel <id>` — снимает свой активный или забирает истёкший лот
+  (`overload.auction.use` или `.sell`). Обе новые ноды выданы группе `default`.
+- **«Мои лоты»:** активные лоты (ЛКМ — снять, предмет возвращается в инвентарь) и истёкшие
+  невозвращённые (`returned = 0`, ЛКМ — забрать). В общем списке чужой лот — ЛКМ купить; свой лот —
+  ЛКМ показывает подсказку, ПКМ снимает.
+- **Атомарная покупка (`BEGIN IMMEDIATE`):** повторная проверка `status = 'active'` и срока (истёкший
+  лот помечается `expired`), запрет покупки собственного лота, проверка баланса покупателя, списание
+  `price_cents`, начисление продавцу `price_cents - tax` (налог округляется до цента: 25.50 × 5% →
+  1.28, продавцу 24.22; при 100% продавцу 0), перевод лота в `sold` с `buyer_*`, `tax_cents`,
+  `net_cents`, две записи `eco_transactions` (`withdraw` покупателя и `deposit` продавца). Выдача
+  предмета покупателю выполняется в том же `host.transaction` до фиксации БД: если атомарная покупка
+  отклонена (лот уже продан, не хватает денег и т. п.), транзакция игры откатывает слоты инвентаря —
+  предмет не дублируется и не пропадает. Продавец онлайн получает уведомление сразу; оффлайн —
+  при следующем входе (периодическая доставка `auction_pending_sales` + `seller_notified`).
+- **Истечение:** `on_tick` раз в 5 с (и при открытии/обновлении меню) переводит просроченные активные
+  лоты в `expired`; они исчезают из активного списка и доступны к возврату в «Моих лотах» или через
+  `/ah cancel <id>`; повторный возврат невозможен (`returned = 1`, ошибка `AlreadyReturned`).
+- **Ограничения API 26.4.1:** отдельного события/хука транзакции предметов для чужих инвентарей нет —
+  выдача идёт через `player.set_inventory_slot` в `host.transaction`; `item_to_json` ограничивает
+  count диапазоном 1..99 (стак игрока всегда в этих пределах), а иконка лота показывает исходный
+  count; кастомные GUI-модели/анимации не используются, только ванильные слоты, custom_name и lore.
+
 ### `ai_api` — локальный Control Plane для ИИ-агентов
 - **Транспорт:** лёгкий HTTP/1.1 сервер на `std::net::TcpListener` в фоновом потоке
   `overload-ai-api` (без веб-фреймворков, только `std` + `serde_json`). Слушает **только loopback**
@@ -211,7 +287,11 @@
     `config.toml`), `GET /api/v1/status` (версия, аптайм, включённые модули, TPS, онлайн-игроки с
     `name`/`uuid`/`dimension`), `GET /api/v1/players/<name>` (UUID, группа, префикс, `balance_cents`,
     `balance` через `OverloadAPI::format_balance`, последняя позиция, дома, последнее время входа),
-    `GET /api/v1/config` (все секции; `ai_api.tokens[*].token` маскируются как `***`);
+    `GET /api/v1/config` (все секции, включая `menus`, `shop`, `auction`; `ai_api.tokens[*].token`
+    маскируются как `***`), `GET /api/v1/auction/listings?status=active|sold|cancelled|expired|all&u=&limit=`
+    (read-only лоты `auction_listings`, по умолчанию активные и не истёкшие; `u` — ник или UUID
+    продавца; `price` форматируется через `format_balance`, плюс `price_cents`, `tax_cents`,
+    `net_cents`, `buyer_*`, `returned`, `seller_notified`);
   - `investigate`: `GET /api/v1/logs/protect?u=&since=&r=&x=&y=&z=&dim=&limit=`,
     `GET /api/v1/logs/economy?u=&since=&limit=`,
     `GET /api/v1/investigate?u=&since=&limit=` (профиль + `co_logs` + `eco_transactions` + общая
@@ -274,9 +354,9 @@ OverloadCore/
 │       │   ├── sessions.rs      PlayerSession, AuthStatus, SessionRegistry
 │       │   ├── checks.rs        ProtectionChecks (подключения, трафик, статистика)
 │       │   ├── permissions.rs   PermissionService (кэш, wildcard/negative evaluation)
-│       │   ├── storage.rs       SQLite-хранилище (auth, perms, eco, essentials, protect, audit)
+│       │   ├── storage.rs       SQLite-хранилище (auth, perms, eco, essentials, protect, auction, audit)
 │       │   ├── logger.rs        логгер в консоль Horizon
-│       │   └── text.rs          Text-хелперы (colored, plain)
+│       │   └── text.rs          Text-хелперы (colored, plain, rich: &-коды, hex, градиенты)
 │       └── modules/
 │           ├── auth/            mod.rs, password.rs (Argon2id)
 │           ├── perms/mod.rs     группы, права, команды /perm
@@ -284,6 +364,9 @@ OverloadCore/
 │           ├── essentials/mod.rs спавн, дома, варпы, tpa, /msg и префиксы чата
 │           ├── protect/mod.rs    асинхронный блок-лог, /co i|lookup|rollback|restore
 │           ├── display/mod.rs    Tab, sidebar, интерактивный чат, /sb и /display reload
+│           ├── menus/mod.rs      виртуальные сундучные GUI, клики, /menu (алиас /hub)
+│           ├── shop/mod.rs       каталог [shop], GUI магазина, покупка/продажа, /shop reload
+│           ├── auction/mod.rs    auction_listings, /ah, /ah sell, /ah cancel, налог и истечение
 │           ├── ai_api/mod.rs     локальный HTTP Control Plane /api/v1 и очередь серверных задач
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
@@ -386,6 +469,34 @@ chat_format = "%prefix% &#E5E7EB%player% &#6B7280› &#F3F4F6%message%"
 currency_name = "монет"         # валюта словами, если currency_symbol пустой
 currency_symbol = "$"           # символ валюты
 symbol_position = "prefix"      # "prefix" ($100.50) или "suffix" (100.50$)
+
+[menus]
+enabled = true                  # /menu (алиас /hub) и обработка кликов виртуальных меню
+
+[shop]
+enabled = true
+buy_quantity = 1                # сколько предметов покупает ЛКМ (64 = стак)
+sell_quantity = 1               # сколько предметов продаёт ПКМ
+
+[[shop.categories]]
+id = "blocks"
+title = "Блоки"
+icon = "minecraft:stone"
+
+[[shop.categories.items]]
+id = "minecraft:stone"
+name = ""                       # пусто — локализованное имя предмета
+buy_price = 10.0                # 0.0 — покупка отключена
+sell_price = 3.0                # 0.0 — продажа отключена
+# ... остальные категории/товары (resources, food) в дефолтном конфиге
+
+[auction]
+enabled = true
+max_listings_per_player = 5     # 0 — без лимита
+listing_duration_hours = 48
+tax_percent = 5.0               # комиссия с продавца, 0..100
+min_price = 1.0
+max_price = 1000000.0
 
 [ai_api]
 enabled = false                 # локальный Control Plane по умолчанию выключен
@@ -616,7 +727,35 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   (`NoPerms`, `7.77`) вернул `balance_cents = 2136` / `$21.36` и изменил `eco_accounts` в SQLite;
   также проверены `player_message`, `perm_set_node`, `protect_rollback`/`protect_restore` (7 записей);
   MCP-мост по `stdio` прошёл `initialize`, `tools/list` (8 инструментов) и `tools/call` для `status`,
-  `player_info`, `get_config`, `lookup_economy`, `investigate_player`, `call_tool(eco_take/display_reload)`.
+  `player_info`, `get_config`, `lookup_economy`, `investigate_player`, `call_tool(eco_take/display_reload)`;
+- `menus` / `shop` / `auction` (Sprint 7): `/menu` и `/hub` открывают меню 9x5 с градиентным
+  заголовком `OVERLOAD` и шестью кнопками; клики по декоративным слотам, пустым слотам и инвентарю
+  под меню ничего не перемещают (`carried = null`, инвентарь не меняется); «Баланс» вывел
+  `» Баланс: $93.00`, «Спавн» закрыл меню и выполнил `/spawn`; `/shop` → «Блоки» → ЛКМ по камню:
+  `Куплено: Stone x1 за $10.00. Баланс: $90.00.`, ПКМ: `Продано: Stone x1 за $3.00. Баланс: $93.00.`
+  (инвентарь `stone:1` → пусто, в `eco_transactions` записи `shop buy/sell minecraft:stone x1` на
+  1000 и 300 центов); `/shop reload` администратором перечитал каталог, `NoPerms` получил отказ
+  `overload.shop.admin`; `/ah sell 25.50` снял 5 алмазов из руки и создал лот #1
+  (`item_data = {"count":5,"id":"minecraft:diamond"}`, `price_cents = 2550`, срок 48 ч);
+  `NoPerms` купил лот из GUI `/ah`: получил 5 алмазов, баланс `$100.00 → $74.50`, `PosTester` —
+  `$93.00 → $117.22` (налог 5%: `tax_cents = 128`, `net_cents = 2422`) и уведомление
+  `[Аукцион] Ваш лот #1 продан...`; в `eco_transactions` — `withdraw 2550` и `deposit 2422`;
+  отказы: цена вне `$1.00..$1000000.00`, `/ah cancel 999` («Лот не найден»), нехватка средств
+  (`нужно $5.00, у вас $1.00`, инвентарь и баланс не изменились), покупка своего лота через GUI
+  («Это ваш лот...»), шестой активный лот (`Достигнут лимит активных лотов`), пустая рука
+  (`Возьмите предмет в основную руку...`); ПКМ по своему лоту в `/ah` и `/ah cancel 5` вернули
+  предмет и перевели лоты в `cancelled`/`returned = 1`; после подмены `expires_at` в прошлое тик
+  перевёл лоты #3/#4 в `expired`, они пропали из `/ah`, а возврат сработал через «Мои лоты» (клик) и
+  `/ah cancel 3` (`returned = 1`, повторно не выдаются); продажа лота #7 при оффлайн-продавце
+  зачислила `$4.75` на его баланс с `seller_notified = 0`, а после повторного входа пришло
+  уведомление и `seller_notified = 1` (`/bal` — `$121.97`);
+- `ai_api` (Sprint 7, временно включённый с токенами `readonly-test` [`read`] и
+  `config-only-test` [`config`]): `GET /api/v1/auction/listings` без токена — `401`, с read-токеном —
+  `200` (по умолчанию 1 активный лот #2 за `$5.00`; `status=all` — все 7 лотов со статусами
+  `sold/cancelled/expired/active`; `status=expired` — #3/#4; `u=PosTester&limit=3` — 3 лота),
+  токен без `read` — `403`, `status=weird` — `400`, `POST` — `405`; `/schema` содержит эндпоинт
+  `/api/v1/auction/listings` и `config_sections` с `menus`, `shop`, `auction`; `/config` отдаёт новые
+  секции и по-прежнему маскирует токены как `***`.
 
 ## Git и GitHub
 

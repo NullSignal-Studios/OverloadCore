@@ -28,8 +28,8 @@ pub use permissions::PermissionService;
 pub use sessions::{AuthStatus, PlayerSession, SessionRegistry};
 #[allow(unused_imports)]
 pub use storage::{
-    AuditEntry, AuthUser, Database, EcoTopEntry, EconomyError, LastPosition, PermGroup, PermNode,
-    StorageError, uuid_key,
+    AuctionError, AuctionListing, AuctionPurchase, AuditEntry, AuthUser, Database, EcoTopEntry,
+    EconomyError, LastPosition, PermGroup, PermNode, StorageError, uuid_key,
 };
 
 use crate::core::event_bus::{CoreEvent, EventBus};
@@ -345,6 +345,128 @@ impl OverloadAPI {
             .storage()
             .map_err(|error| EconomyError::Storage(error.to_string()))?;
         db.eco_set_balance(player, amount, reason)
+    }
+
+    // --- auction house (balance operations stay in atomic storage transactions) -------------
+
+    /// Marks active lots past `now` as `expired`; returns how many rows changed.
+    pub fn auction_expire(&self, now: i64) -> usize {
+        self.storage()
+            .ok()
+            .and_then(|db| db.auction_expire(now).ok())
+            .unwrap_or(0)
+    }
+
+    /// Creates an active lot (`BEGIN IMMEDIATE`, enforces the per-player limit).
+    #[allow(clippy::too_many_arguments)]
+    pub fn auction_create(
+        &self,
+        seller_uuid: u128,
+        seller_name: &str,
+        item_id: &str,
+        item_count: u32,
+        item_data: Option<&str>,
+        price_cents: i64,
+        duration_secs: u64,
+        max_per_player: usize,
+    ) -> Result<AuctionListing, AuctionError> {
+        let db = self
+            .storage()
+            .map_err(|error| AuctionError::Storage(error.to_string()))?;
+        db.auction_create(
+            seller_uuid,
+            seller_name,
+            item_id,
+            item_count,
+            item_data,
+            price_cents,
+            duration_secs,
+            max_per_player,
+        )
+    }
+
+    /// Atomically buys a lot: buyer debit, seller credit minus tax, status `sold`, and
+    /// `eco_transactions` rows in one `BEGIN IMMEDIATE` transaction.
+    pub fn auction_buy(
+        &self,
+        listing_id: i64,
+        buyer_uuid: u128,
+        buyer_name: &str,
+        tax_percent: f64,
+    ) -> Result<AuctionPurchase, AuctionError> {
+        let db = self
+            .storage()
+            .map_err(|error| AuctionError::Storage(error.to_string()))?;
+        db.auction_buy(listing_id, buyer_uuid, buyer_name, tax_percent)
+    }
+
+    /// Cancels an active lot or claims an expired one, marking it returned atomically.
+    pub fn auction_release(
+        &self,
+        listing_id: i64,
+        seller_uuid: u128,
+    ) -> Result<AuctionListing, AuctionError> {
+        let db = self
+            .storage()
+            .map_err(|error| AuctionError::Storage(error.to_string()))?;
+        db.auction_release(listing_id, seller_uuid)
+    }
+
+    pub fn auction_listing(&self, id: i64) -> Option<AuctionListing> {
+        self.storage()
+            .ok()
+            .and_then(|db| db.auction_listing(id).ok().flatten())
+    }
+
+    pub fn auction_count_active(&self, now: i64) -> usize {
+        self.storage()
+            .ok()
+            .and_then(|db| db.auction_count_active(now).ok())
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
+    pub fn auction_list_active(&self, now: i64, limit: u32, offset: u32) -> Vec<AuctionListing> {
+        self.storage()
+            .ok()
+            .and_then(|db| db.auction_list_active(now, limit, offset).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn auction_listings_by_seller(&self, seller_uuid: u128, now: i64) -> Vec<AuctionListing> {
+        self.storage()
+            .ok()
+            .and_then(|db| db.auction_listings_by_seller(seller_uuid, now).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn auction_pending_sales(&self, seller_uuid: u128) -> Vec<AuctionListing> {
+        self.storage()
+            .ok()
+            .and_then(|db| db.auction_pending_sales(seller_uuid).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn auction_mark_seller_notified(&self, ids: &[i64]) {
+        if let Ok(db) = self.storage() {
+            let _ = db.auction_mark_seller_notified(ids);
+        }
+    }
+
+    pub fn auction_listings_filtered(
+        &self,
+        status: Option<&str>,
+        seller_uuid: Option<u128>,
+        now: i64,
+        limit: u32,
+    ) -> Vec<AuctionListing> {
+        self.storage()
+            .ok()
+            .and_then(|db| {
+                db.auction_listings_filtered(status, seller_uuid, now, limit)
+                    .ok()
+            })
+            .unwrap_or_default()
     }
 
     /// Top accounts by balance: `(uuid, display_name, balance_cents)`.

@@ -25,6 +25,9 @@ pub struct OverloadConfig {
     pub protect: ProtectConfig,
     pub display: DisplayConfig,
     pub economy: EconomyConfig,
+    pub menus: MenusConfig,
+    pub shop: ShopConfig,
+    pub auction: AuctionConfig,
     pub ai_api: AiApiConfig,
 }
 
@@ -40,7 +43,171 @@ impl Default for OverloadConfig {
             protect: ProtectConfig::default(),
             display: DisplayConfig::default(),
             economy: EconomyConfig::default(),
+            menus: MenusConfig::default(),
+            shop: ShopConfig::default(),
+            auction: AuctionConfig::default(),
             ai_api: AiApiConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MenusConfig {
+    /// Master switch for the `/menu` GUI hub and menu click handling.
+    pub enabled: bool,
+}
+
+impl Default for MenusConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShopConfig {
+    /// Master switch for `/shop` and the server shop catalog.
+    pub enabled: bool,
+    /// How many items one left-click purchase buys (1 = x1, 64 = a full stack).
+    pub buy_quantity: u32,
+    /// How many items one right-click sale sells.
+    pub sell_quantity: u32,
+    /// Shop categories with their goods; prices are in decimal currency units (`10.0` = 10.00),
+    /// `0.0` disables buying or selling for an item.
+    pub categories: Vec<ShopCategoryConfig>,
+}
+
+impl Default for ShopConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            buy_quantity: 1,
+            sell_quantity: 1,
+            categories: default_shop_categories(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShopCategoryConfig {
+    /// Stable category id (used in menu state and logs).
+    pub id: String,
+    /// Category title shown in the menu and its gradient title.
+    pub title: String,
+    /// Item id shown as the category icon (`minecraft:stone`).
+    pub icon: String,
+    pub items: Vec<ShopItemConfig>,
+}
+
+impl Default for ShopCategoryConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            icon: "minecraft:chest".into(),
+            items: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShopItemConfig {
+    /// Item id (`minecraft:diamond`).
+    pub id: String,
+    /// Optional display name override; empty keeps the game's localized item name.
+    pub name: String,
+    /// Buy price in decimal currency units; `0.0` disables buying.
+    pub buy_price: f64,
+    /// Sell price in decimal currency units; `0.0` disables selling.
+    pub sell_price: f64,
+}
+
+impl Default for ShopItemConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            buy_price: 0.0,
+            sell_price: 0.0,
+        }
+    }
+}
+
+fn shop_item(id: &str, buy_price: f64, sell_price: f64) -> ShopItemConfig {
+    ShopItemConfig {
+        id: id.into(),
+        name: String::new(),
+        buy_price,
+        sell_price,
+    }
+}
+
+fn default_shop_categories() -> Vec<ShopCategoryConfig> {
+    vec![
+        ShopCategoryConfig {
+            id: "blocks".into(),
+            title: "Блоки".into(),
+            icon: "minecraft:stone".into(),
+            items: vec![
+                shop_item("minecraft:stone", 10.0, 3.0),
+                shop_item("minecraft:oak_planks", 8.0, 2.0),
+                shop_item("minecraft:glass", 12.0, 3.0),
+                shop_item("minecraft:cobblestone", 6.0, 2.0),
+            ],
+        },
+        ShopCategoryConfig {
+            id: "resources".into(),
+            title: "Ресурсы".into(),
+            icon: "minecraft:diamond".into(),
+            items: vec![
+                shop_item("minecraft:coal", 20.0, 8.0),
+                shop_item("minecraft:iron_ingot", 45.0, 18.0),
+                shop_item("minecraft:gold_ingot", 60.0, 25.0),
+                shop_item("minecraft:diamond", 200.0, 80.0),
+            ],
+        },
+        ShopCategoryConfig {
+            id: "food".into(),
+            title: "Еда".into(),
+            icon: "minecraft:golden_apple".into(),
+            items: vec![
+                shop_item("minecraft:bread", 15.0, 5.0),
+                shop_item("minecraft:cooked_beef", 25.0, 8.0),
+                shop_item("minecraft:golden_apple", 300.0, 120.0),
+            ],
+        },
+    ]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuctionConfig {
+    /// Master switch for the player auction house (`/ah`).
+    pub enabled: bool,
+    /// Maximum simultaneous active lots per player.
+    pub max_listings_per_player: usize,
+    /// How long a lot stays active, in hours.
+    pub listing_duration_hours: u64,
+    /// Sale commission in percent, withheld from the seller's payout.
+    pub tax_percent: f64,
+    /// Minimum lot price in decimal currency units.
+    pub min_price: f64,
+    /// Maximum lot price in decimal currency units.
+    pub max_price: f64,
+}
+
+impl Default for AuctionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_listings_per_player: 5,
+            listing_duration_hours: 48,
+            tax_percent: 5.0,
+            min_price: 1.0,
+            max_price: 1_000_000.0,
         }
     }
 }

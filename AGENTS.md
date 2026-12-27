@@ -46,6 +46,19 @@
   `player_commands_sent` (фильтр корней по правам/авторизации) и `tab_complete` (дома, варпы, игроки,
   группы, `u:`/`t:`/`r:`). Resync дерева команд после login/register и мутаций прав —
   `modules::resync_command_tree_for/all` (`player_resend_command_tree`).
+- `src/modules/menus/` — нативные сундучные GUI (`host.open_menu`, `menu_set_items`,
+  `menu_clicked`/`menu_closed`); движок не двигает предметы по клику, поэтому декоративные иконки
+  защищены; `/menu` (алиас `/hub`), реестр `(uuid, window) -> MenuOwner`, хелперы иконок
+  (`set_display`), rich-текста (`api::text::rich`) и планирования 36 слотов инвентаря.
+- `src/modules/shop/` — каталог `[shop]`/`[[shop.categories]]` в `config.toml`, GUI категорий и
+  товаров, ЛКМ/shift — покупка `buy_quantity`, ПКМ — продажа `sell_quantity`; `api.withdraw/deposit`
+  + `set_inventory_slot` внутри `host.transaction`; `eco_transactions` (`shop buy|sell ...`),
+  `/shop`, `/shop reload`.
+- `src/modules/auction/` — `auction_listings` (целые центы, `item_data` JSON), `/ah` с пагинацией
+  (45/стр.) и «Мои лоты», `/ah sell <price>`, `/ah cancel <id>`; атомарная покупка
+  `Database::auction_buy` (`BEGIN IMMEDIATE`: status active, не свой лот, списание/начисление с
+  налогом, `sold`, две `eco_transactions`), выдача предмета в `host.transaction`; истечение раз в
+  5 с, возврат через `returned`, оффлайн-уведомление продавца (`seller_notified`).
 - `src/modules/ai_api/` — локальный loopback-only HTTP/1.1 Control Plane (`/api/v1/*`, bearer-токены
   и скоупы `read|investigate|config|actions`) в потоке `overload-ai-api`; запросы к `ServerHost`
   (status, PATCH конфига, tools) идут через очередь и исполняются в `on_tick`. `PATCH /config`

@@ -3,12 +3,15 @@
 pub mod ai_api;
 pub mod antibot;
 pub mod antigrief;
+pub mod auction;
 pub mod auth;
 pub mod display;
 pub mod economy;
 pub mod essentials;
+pub mod menus;
 pub mod perms;
 pub mod protect;
+pub mod shop;
 
 use mod_api::ServerHost;
 

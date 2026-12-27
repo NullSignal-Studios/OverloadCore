@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     api::{
         EconomyError, OverloadAPI, StorageError,
-        storage::{CoFilter, CoLogRow, EcoTransactionRow, uuid_key},
+        storage::{AuctionListing, CoFilter, CoLogRow, EcoTransactionRow, uuid_key},
     },
     core::{
         config::{AiApiConfig, AiApiTokenConfig, OverloadConfig},
@@ -622,6 +622,10 @@ fn route_request(
             require_scope(token, SCOPE_INVESTIGATE)?;
             logs_economy(query, config)
         }
+        ("GET", "/api/v1/auction/listings") => {
+            require_scope(token, SCOPE_READ)?;
+            auction_listings(query, config)
+        }
         ("GET", "/api/v1/investigate") => {
             require_scope(token, SCOPE_INVESTIGATE)?;
             investigate(query, config)
@@ -659,6 +663,7 @@ fn route_request(
                     | "/api/v1/config"
                     | "/api/v1/logs/protect"
                     | "/api/v1/logs/economy"
+                    | "/api/v1/auction/listings"
                     | "/api/v1/investigate"
             ) || path.starts_with("/api/v1/players/")
                 || path.starts_with("/api/v1/tools/")
@@ -762,6 +767,7 @@ fn schema_json() -> Value {
             { "method": "GET", "path": "/api/v1/config", "scope": SCOPE_READ, "description": "Current config values with ai_api token secrets masked" },
             { "method": "GET", "path": "/api/v1/logs/protect", "scope": SCOPE_INVESTIGATE, "query": ["u", "since", "r", "x", "y", "z", "dim", "limit"], "description": "Query co_logs; since is 30s/10m/1h/2d/1w" },
             { "method": "GET", "path": "/api/v1/logs/economy", "scope": SCOPE_INVESTIGATE, "query": ["u", "since", "limit"], "description": "Query eco_transactions" },
+            { "method": "GET", "path": "/api/v1/auction/listings", "scope": SCOPE_READ, "query": ["status", "u", "limit"], "description": "Read-only auction_listings (status active|sold|cancelled|expired|all, default active; u = seller name or uuid)" },
             { "method": "GET", "path": "/api/v1/investigate", "scope": SCOPE_INVESTIGATE, "query": ["u", "since", "limit"], "description": "Profile + co_logs + eco_transactions with a merged chronological timeline" },
             { "method": "PATCH", "path": "/api/v1/config", "scope": SCOPE_CONFIG, "description": "Validate a JSON section/key patch, save config.toml (ai_api tokens preserved), hot-reload modules", "body": "JSON object keyed by config sections" },
             { "method": "POST", "path": "/api/v1/tools/<tool_name>", "scope": SCOPE_ACTIONS, "description": "Invoke a plugin tool with JSON arguments" }
@@ -814,7 +820,7 @@ fn schema_json() -> Value {
             }
         },
         "config": config,
-        "config_sections": ["auth", "antibot", "antigrief", "perms", "essentials", "protect", "display", "economy", "ai_api"],
+        "config_sections": ["auth", "antibot", "antigrief", "perms", "essentials", "protect", "display", "economy", "menus", "shop", "auction", "ai_api"],
         "config_notes": {
             "ai_api": "read-only via API; token values are always masked and preserved on PATCH",
             "log_events": "top-level boolean"
@@ -1161,6 +1167,69 @@ fn logs_economy(query: &HashMap<String, String>, config: &OverloadConfig) -> Res
         "limit": limit,
         "since_seconds": since_secs,
         "transactions": transactions
+    }))
+}
+
+fn auction_listing_json(api: &OverloadAPI, listing: &AuctionListing) -> Value {
+    json!({
+        "id": listing.id,
+        "seller_uuid": uuid_key(listing.seller_uuid),
+        "seller_name": listing.seller_name,
+        "item_id": listing.item_id,
+        "item_count": listing.item_count,
+        "item_data": listing.item_data,
+        "price_cents": listing.price_cents,
+        "price": api.format_balance(listing.price_cents),
+        "tax_cents": listing.tax_cents,
+        "net_cents": listing.net_cents,
+        "status": listing.status,
+        "created_at": listing.created_at,
+        "expires_at": listing.expires_at,
+        "buyer_uuid": listing.buyer_uuid.map(uuid_key),
+        "buyer_name": listing.buyer_name,
+        "returned": listing.returned,
+        "seller_notified": listing.seller_notified
+    })
+}
+
+fn auction_listings(
+    query: &HashMap<String, String>,
+    config: &OverloadConfig,
+) -> Result<Value, ApiError> {
+    let api = runtime_api()?;
+    let now = now_ts();
+    let limit = parse_limit(query, config)?;
+    let status = match query_value(query, "status").map(str::to_ascii_lowercase).as_deref() {
+        None | Some("active") => Some("active"),
+        Some("all") => Some("all"),
+        Some("sold") => Some("sold"),
+        Some("cancelled") => Some("cancelled"),
+        Some("expired") => Some("expired"),
+        Some(other) => {
+            return Err(ApiError::BadRequest(format!(
+                "invalid status `{other}`: use active, sold, cancelled, expired or all"
+            )));
+        }
+    };
+    let seller = match query_value(query, "u") {
+        Some(name) => Some(
+            resolve_player_any(api, name)
+                .ok_or_else(|| ApiError::NotFound(format!("player not found: {name}")))?
+                .0,
+        ),
+        None => None,
+    };
+    let listings = api.auction_listings_filtered(status, seller, now, limit);
+    let records = listings
+        .iter()
+        .map(|listing| auction_listing_json(api, listing))
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "count": records.len(),
+        "limit": limit,
+        "status": status.unwrap_or("all"),
+        "now": now,
+        "listings": records
     }))
 }
 
