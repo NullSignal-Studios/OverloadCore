@@ -8,6 +8,9 @@ mod api;
 mod core;
 mod modules;
 
+/// Stable public addon SDK facade (see `docs/API_SDK.md`).
+pub mod sdk;
+
 use std::sync::{Arc, OnceLock};
 
 use mod_api::{

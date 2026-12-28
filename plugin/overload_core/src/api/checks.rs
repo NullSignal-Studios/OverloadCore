@@ -28,7 +28,7 @@ fn normalize_addr(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// An IP address or CIDR network, e.g. `192.168.1.5` or `192.168.0.0/16`.
+/// An IP address or CIDR network, e.g. `192.0.2.5` or `192.0.2.0/24`.
 ///
 /// Used by the anti-bot whitelist so loopback and private LAN ranges can be excluded from the
 /// connection limits without listing every host.

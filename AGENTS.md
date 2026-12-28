@@ -1,8 +1,9 @@
 # OverloadCore — заметки для агентов
 
 ## Что это
-Модульный серверный мод для Horizon Server 26.4.1 (Minecraft Java Edition 26.4.1).
-Точка входа — нативный `.hmod`-пакет в `plugin/overload_core/`.
+Модульный серверный мод для Horizon Server 26.4.1 (Minecraft Java Edition 26.4.1), релиз `v1.0.0`.
+Точка входа — нативный `.hmod`-пакет в `plugin/overload_core/`. В реестре 15 модулей (14 базовых +
+`map` с веб-картой); публичный SDK — `overload_core::sdk` (`API_VERSION = "1.0"`).
 
 ## Правила работы
 - Собирать только против **точного Horizon SDK 26.4.1**: commit `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`,
@@ -10,8 +11,8 @@
 - Не выдумывать методы Horizon API. Сигнатуры хуков и типов проверять в SDK / `docs/modding`.
 - Минимум зависимостей и тяжёлых вычислений в хуках. Криптография (Argon2) и SQLite — только в модуле `auth`
   и через `src/api`.
-- После изменений в `plugin/overload_core/`: `cargo check` (или `cargo horizon-mod check`) и
-  `cargo horizon-mod build`; сборка `.hmod` должна быть чистой.
+- После изменений в `plugin/overload_core/`: `cargo check` (или `cargo horizon-mod check`),
+  `cargo test --lib` и `cargo horizon-mod build`; сборка `.hmod` должна быть чистой.
 - Не коммитить `target/`, `.horizon/`, локальный серверный рантайм (`test-server/engine`, `test-server/horizon`,
   `test-server/resources`, `test-server/config`, `test-server/horizon-mod-data`, миры, кеши, логи), базы и логи.
   В `test-server/` отслеживаются только `server.toml`, `start.bat`, `start.sh`, `prepare-engine.ps1`, `eula.txt`.
@@ -21,12 +22,31 @@
   (например `config/overload_core/shop.toml`) создаются лениво только при включённом модуле и не
   перезаписываются, если уже существуют. Выключенные модули не запускают фоновые потоки (protect
   writer, ai_api HTTP, map web HTTP, shop catalog, chat-translate workers).
+- Безопасные дефолты релиза: `ai_api.enabled = false`, `tokens = []`, `bind = "127.0.0.1:8787"`;
+  `chat_translate.enabled = false`, `api_key = ""`; `economy.wealth_tax.enabled = false`;
+  `map.web.bind = "127.0.0.1:8088"`, `public_url = ""`; `perms.bootstrap_admins = []`.
+  Шаблоны — `docs/templates/config.toml` и `docs/templates/shop.toml`.
+- Публичный контракт для аддонов — только `src/sdk.rs` (`overload_core::sdk`); внутренности
+  `Database`/`StorageError`/`OverloadRuntime`/`EventBus`/`SessionRegistry` и `storage()`/`auction_*`
+  остаются `pub(crate)`. Пароли/хэши, токены, `api_key` и IP-адреса (`PlayerSession::address`,
+  адреса в `CoreEvent`) не должны попадать в публичные сообщения, оверлеи и логи.
+- Перед коммитом: `git status` чистый (без `.db*`, `ops.json`, логов, `config/`, `engine/`,
+  токенов и личных данных); после `prepare-engine.ps1` SHA-256 native DLL == engine DLL.
+- При изменении API/конфига/команд обновлять `docs/API_SDK.md`, `docs/CONFIG_GUIDE.md`,
+  `docs/COMMANDS_AND_PERMS.md`, `README.md`, `LLMS.md`, `ROADMAP.md`/`CHANGELOG.md` по смыслу.
 
 ## Структура
 - `plugin/overload_core/src/lib.rs` — единственный `impl Hooks`; тонкая маршрутизация событий Horizon в ядро.
+- `src/sdk.rs` — публичный SDK-фасад `overload_core::sdk` (`API_VERSION = "1.0"`, `OverloadAPI`,
+  `MapMarker`, `MapRegion`, `CoreEvent`, `EconomyError`, `OverloadModule`, `OverloadConfig`, текст).
+- `docs/examples/addon_template.rs` — шаблон аддона (проверка `api_version()`, команда с
+  `has_permission`, подписка на `CoreEvent`, регистрация региона/маркера карты, экономика в центах);
+  контракт `sdk` покрыт unit-тестами `sdk::tests`. `cargo horizon-mod build` не поддерживает
+  Cargo-target `examples/`, поэтому шаблон лежит в `docs/examples/` и копируется в `src/modules/`.
 - `src/core/` — конфиг `config/overload_core/config.toml`, реестр модулей (`OverloadModule`), внутренняя шина событий, рантайм.
-- `src/api/` — фасад `OverloadAPI`: сессии игроков, статус авторизации, проверки антибота/антиспама,
-  логгер, SQLite-хранилище.
+- `src/api/` — внутренний фасад `OverloadAPI`: сессии игроков, статус авторизации, проверки антибота/антиспама,
+  логгер, SQLite-хранилище (`storage`/`init_storage`/`events`/`sessions`/`checks`/`permissions`/`logger`
+  и `auction_*` — `pub(crate)`, наружу только через `sdk`).
 - `src/modules/auth/` — регистрация/вход/смена пароля, Argon2id, SQLite, блокировки до входа, таймаут 60 с.
 - `src/modules/antibot/` — лимиты подключений и сессий с IP, временный блок/кик при флуде, белый список
   IP/CIDR (по умолчанию loopback и приватные сети LAN).
@@ -84,7 +104,8 @@
   (`std::net::TcpListener`, соединения — короткими потоками с лимитом 32; `GET`/`HEAD` only, `405`
   на остальные методы, `/api/v1/*` → `404`, без токенов и доступа к `ai_api`/конфигу/экономике/логам).
   Стартует только при `map.enabled && map.web.enabled` (`[map.web]`: `enabled=true`,
-  `bind="0.0.0.0:8088"`, `public_url=""`, `refresh_seconds=3`), останавливается в `map::on_disable`
+  `bind="127.0.0.1:8088"`, `public_url=""`, `refresh_seconds=3`; LAN — только явным `0.0.0.0:8088`),
+  останавливается в `map::on_disable`
   (server stop) и в начале `map::on_enable` (hot reload PATCH `config`). Эндпоинты: `GET /` —
   `include_str!("web_index.html")` (офлайн canvas-UI dark cyber/янтарь, мышь + touch pinch/pan, зум,
   центр на спавне, слои, регионы, маркеры, игроки, координаты, автообновление с кэшем по `version`),
@@ -111,9 +132,12 @@
 - `tools/overload-mcp/overload_mcp.py` — standalone Python MCP stdio-мост к `ai_api` (env
   `OVERLOAD_API_URL`, `OVERLOAD_API_TOKEN`), без внешних зависимостей.
 - `test-server/` — локальный раннер Horizon Server 26.4.1 (`bind = ""`, порт 25565 для loopback и LAN).
+- `docs/API_SDK.md`, `docs/CONFIG_GUIDE.md`, `docs/COMMANDS_AND_PERMS.md`, `docs/templates/`,
+  `README.md`, `LLMS.md`, `ROADMAP.md`, `CHANGELOG.md` — релизная документация v1.0.0.
 - Horizon сам добавляет `[mod_id] ` к `console_log`; `Logger` не должен добавлять префикс повторно.
 
 ## Сборка на Windows
 Используется GNU-тулчейн Rust 1.99.1 и `gcc` из w64devkit; `cargo-horizon-mod` собирает `.hmod` в
 `plugin/overload_core/target/horizon-mod/overload_core.hmod` (требуется engine-слайс SDK, он скачивается
-инструментом автоматически). Подробности — в `README.md`.
+инструментом автоматически). Быстрый старт, сетевая модель и Known Limitations — в `README.md`,
+контракты SDK — в `docs/API_SDK.md`, краткая карта знаний для LLM — в `LLMS.md`.

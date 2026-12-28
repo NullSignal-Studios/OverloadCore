@@ -40,7 +40,7 @@ if (-not (Test-Path $engineBin)) {
 }
 
 $manifest = Get-Content (Join-Path $mod 'horizon-mod.toml') -Raw
-$version = '0.1.0'
+$version = '1.0.0'
 if ($manifest -match '(?m)^version\s*=\s*"([^"]+)"') { $version = $Matches[1] }
 
 $engine = Join-Path $here 'engine'

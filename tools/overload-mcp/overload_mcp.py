@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 SERVER_NAME = "overload-mcp"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "1.0.0"
 DEFAULT_URL = "http://127.0.0.1:8787"
 
 try:

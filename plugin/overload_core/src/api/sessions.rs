@@ -12,7 +12,9 @@ use std::{
 pub struct PlayerSession {
     pub uuid: u128,
     pub name: String,
-    pub address: Option<IpAddr>,
+    /// Internal network metadata (not part of the public SDK contract; never log/expose it to
+    /// addons or map/chat output).
+    pub(crate) address: Option<IpAddr>,
     pub joined_at: Instant,
     pub authenticated: bool,
     pub registered: bool,

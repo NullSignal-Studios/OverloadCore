@@ -99,7 +99,8 @@ impl Default for MapConfig {
 pub struct MapWebConfig {
     /// Enable the embedded read-only web map (never starts when `map.enabled = false`).
     pub enabled: bool,
-    /// Listen address for the standalone web server (LAN default `0.0.0.0:8088`).
+    /// Listen address for the standalone read-only web server (loopback by default; set
+    /// `0.0.0.0:8088` explicitly to expose it on the LAN).
     pub bind: String,
     /// Optional public URL shown as a clickable link in `/map`.
     pub public_url: String,
@@ -111,7 +112,7 @@ impl Default for MapWebConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            bind: "0.0.0.0:8088".into(),
+            bind: "127.0.0.1:8088".into(),
             public_url: String::new(),
             refresh_seconds: 3,
         }

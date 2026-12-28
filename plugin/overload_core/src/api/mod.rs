@@ -1,7 +1,9 @@
-//! Public facade for OverloadCore modules and future modules.
+//! Internal service facade for OverloadCore modules.
 //!
-//! [`OverloadAPI`] gives access to player sessions, authorization state, anti-bot/anti-spam checks,
-//! the console logger and the shared SQLite database.
+//! Addons and third-party code should use the curated `overload_core::sdk` module instead of
+//! importing `crate::api` directly: `sdk` re-exports [`OverloadAPI`], the map overlay types,
+//! [`CoreEvent`], integer-cent economy operations, permissions checks and the stable
+//! [`API_VERSION`] constant, while database/runtime internals stay `pub(crate)`.
 
 pub mod checks;
 pub mod logger;
@@ -35,10 +37,23 @@ pub use storage::{
     EconomyError, LastPosition, PermGroup, PermNode, StorageError, uuid_key,
 };
 
-use crate::core::event_bus::{CoreEvent, EventBus};
+pub use crate::core::event_bus::{BlockReason, CoreEvent};
+use crate::core::event_bus::EventBus;
 
 /// Horizon mod id / package id. Also names the data folder `horizon-mod-data/overload_core/`.
 pub const MOD_ID: &str = "overload_core";
+
+/// Stable addon SDK/API contract version (`major.minor`).
+///
+/// Compatibility rules:
+/// - `major` changes only for breaking changes (removed/renamed types or methods, changed
+///   signatures, changed economy/overlay/event semantics); addons must pin the major version.
+/// - `minor` changes for backwards-compatible additive changes (new methods, new enum variants
+///   on non-exhaustive-facing contracts, new optional map fields).
+/// - Patch releases never change the public contract.
+///
+/// The version is mirrored by `OverloadAPI::api_version()` and `GET /api/v1/schema` (`sdk`).
+pub const API_VERSION: &str = "1.0";
 
 #[derive(Clone, Debug)]
 struct CurrencySettings {
@@ -95,6 +110,11 @@ impl OverloadAPI {
             map_markers: RwLock::new(HashMap::new()),
             map_regions: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Version of the public addon contract (see [`API_VERSION`]).
+    pub fn api_version(&self) -> &'static str {
+        API_VERSION
     }
 
     // --- map overlays (extensible registry for clans/nations/claims) ------------------------
@@ -169,34 +189,43 @@ impl OverloadAPI {
         regions
     }
 
-    pub fn sessions(&self) -> &SessionRegistry {
+    pub(crate) fn sessions(&self) -> &SessionRegistry {
         &self.sessions
     }
 
-    pub fn checks(&self) -> &ProtectionChecks {
+    pub(crate) fn checks(&self) -> &ProtectionChecks {
         &self.checks
     }
 
-    pub fn permissions(&self) -> &PermissionService {
+    pub(crate) fn permissions(&self) -> &PermissionService {
         &self.permissions
     }
 
-    pub fn logger(&self) -> &Logger {
+    pub(crate) fn logger(&self) -> &Logger {
         &self.logger
     }
 
-    /// Internal event bus (audit writer and future module subscribers).
-    pub fn events(&self) -> &EventBus {
+    /// Internal event bus (audit writer and core modules).
+    pub(crate) fn events(&self) -> &EventBus {
         &self.events
     }
 
-    /// Publishes an event on the internal bus.
+    /// Subscribes to high-level [`CoreEvent`]s. Names are unique; a duplicate name is ignored.
+    /// Handlers run synchronously on the server thread and must be short and non-blocking.
+    pub fn subscribe<F>(&self, name: &'static str, handler: F)
+    where
+        F: Fn(&CoreEvent) + Send + Sync + 'static,
+    {
+        self.events.subscribe(name, handler);
+    }
+
+    /// Publishes an event on the internal bus (primarily for core modules/tests).
     pub fn publish(&self, event: CoreEvent) {
         self.events.publish(&event);
     }
 
     /// Opens `<instance>/horizon-mod-data/overload_core/overload_core.db` once per process.
-    pub fn init_storage(&self, instance_dir: &Path) -> Result<Arc<Database>, StorageError> {
+    pub(crate) fn init_storage(&self, instance_dir: &Path) -> Result<Arc<Database>, StorageError> {
         if let Some(db) = self.storage.get() {
             return Ok(db.clone());
         }
@@ -212,7 +241,7 @@ impl OverloadAPI {
     }
 
     /// The shared SQLite database. Fails when [`Self::init_storage`] has not run yet.
-    pub fn storage(&self) -> Result<Arc<Database>, StorageError> {
+    pub(crate) fn storage(&self) -> Result<Arc<Database>, StorageError> {
         self.storage
             .get()
             .cloned()
@@ -327,7 +356,7 @@ impl OverloadAPI {
     }
 
     /// Applies the `[economy]` currency display settings (called by the economy module on enable).
-    pub fn configure_currency(&self, currency_name: &str, currency_symbol: &str, symbol_position: &str) {
+    pub(crate) fn configure_currency(&self, currency_name: &str, currency_symbol: &str, symbol_position: &str) {
         let position = if symbol_position.trim().eq_ignore_ascii_case("suffix") {
             "suffix"
         } else {
@@ -366,7 +395,7 @@ impl OverloadAPI {
     }
 
     /// Every economy account balance in integer cents (for the periodic wealth tax).
-    pub fn account_balances(&self) -> Vec<(u128, i64)> {
+    pub(crate) fn account_balances(&self) -> Vec<(u128, i64)> {
         self.storage()
             .ok()
             .and_then(|db| db.eco_account_balances().ok())
@@ -437,7 +466,7 @@ impl OverloadAPI {
     // --- auction house (balance operations stay in atomic storage transactions) -------------
 
     /// Marks active lots past `now` as `expired`; returns how many rows changed.
-    pub fn auction_expire(&self, now: i64) -> usize {
+    pub(crate) fn auction_expire(&self, now: i64) -> usize {
         self.storage()
             .ok()
             .and_then(|db| db.auction_expire(now).ok())
@@ -446,7 +475,7 @@ impl OverloadAPI {
 
     /// Creates an active lot (`BEGIN IMMEDIATE`, enforces the per-player limit).
     #[allow(clippy::too_many_arguments)]
-    pub fn auction_create(
+    pub(crate) fn auction_create(
         &self,
         seller_uuid: u128,
         seller_name: &str,
@@ -474,7 +503,7 @@ impl OverloadAPI {
 
     /// Atomically buys a lot: buyer debit, seller credit minus tax, status `sold`, and
     /// `eco_transactions` rows in one `BEGIN IMMEDIATE` transaction.
-    pub fn auction_buy(
+    pub(crate) fn auction_buy(
         &self,
         listing_id: i64,
         buyer_uuid: u128,
@@ -488,7 +517,7 @@ impl OverloadAPI {
     }
 
     /// Cancels an active lot or claims an expired one, marking it returned atomically.
-    pub fn auction_release(
+    pub(crate) fn auction_release(
         &self,
         listing_id: i64,
         seller_uuid: u128,
@@ -499,13 +528,13 @@ impl OverloadAPI {
         db.auction_release(listing_id, seller_uuid)
     }
 
-    pub fn auction_listing(&self, id: i64) -> Option<AuctionListing> {
+    pub(crate) fn auction_listing(&self, id: i64) -> Option<AuctionListing> {
         self.storage()
             .ok()
             .and_then(|db| db.auction_listing(id).ok().flatten())
     }
 
-    pub fn auction_count_active(&self, now: i64) -> usize {
+    pub(crate) fn auction_count_active(&self, now: i64) -> usize {
         self.storage()
             .ok()
             .and_then(|db| db.auction_count_active(now).ok())
@@ -513,34 +542,34 @@ impl OverloadAPI {
             .max(0) as usize
     }
 
-    pub fn auction_list_active(&self, now: i64, limit: u32, offset: u32) -> Vec<AuctionListing> {
+    pub(crate) fn auction_list_active(&self, now: i64, limit: u32, offset: u32) -> Vec<AuctionListing> {
         self.storage()
             .ok()
             .and_then(|db| db.auction_list_active(now, limit, offset).ok())
             .unwrap_or_default()
     }
 
-    pub fn auction_listings_by_seller(&self, seller_uuid: u128, now: i64) -> Vec<AuctionListing> {
+    pub(crate) fn auction_listings_by_seller(&self, seller_uuid: u128, now: i64) -> Vec<AuctionListing> {
         self.storage()
             .ok()
             .and_then(|db| db.auction_listings_by_seller(seller_uuid, now).ok())
             .unwrap_or_default()
     }
 
-    pub fn auction_pending_sales(&self, seller_uuid: u128) -> Vec<AuctionListing> {
+    pub(crate) fn auction_pending_sales(&self, seller_uuid: u128) -> Vec<AuctionListing> {
         self.storage()
             .ok()
             .and_then(|db| db.auction_pending_sales(seller_uuid).ok())
             .unwrap_or_default()
     }
 
-    pub fn auction_mark_seller_notified(&self, ids: &[i64]) {
+    pub(crate) fn auction_mark_seller_notified(&self, ids: &[i64]) {
         if let Ok(db) = self.storage() {
             let _ = db.auction_mark_seller_notified(ids);
         }
     }
 
-    pub fn auction_listings_filtered(
+    pub(crate) fn auction_listings_filtered(
         &self,
         status: Option<&str>,
         seller_uuid: Option<u128>,

@@ -1,0 +1,180 @@
+# OverloadCore configuration.
+# Changes take effect after a server restart.
+
+log_events = true
+
+[auth]
+enabled = true
+login_timeout_secs = 60
+min_password_len = 6
+max_password_len = 64
+max_login_attempts = 5
+failure_window_secs = 300
+lockout_secs = 60
+
+[auth.messages]
+prompt_registered = "Введите пароль: /login <пароль>"
+prompt_register = "Вы ещё не зарегистрированы. Введите: /register <пароль> <пароль>"
+already_authenticated = "Вы уже авторизованы."
+not_authenticated = "Сначала войдите в аккаунт: /login <пароль>"
+not_registered = "Сначала зарегистрируйтесь: /register <пароль> <пароль>"
+already_registered = "Вы уже зарегистрированы. Используйте /login <пароль>."
+password_mismatch = "Пароли не совпадают."
+password_length = "Длина пароля должна быть от {min} до {max} символов."
+password_whitespace = "Пароль не должен содержать пробелы."
+password_same = "Новый пароль должен отличаться от старого."
+register_ok = "Регистрация успешна. Добро пожаловать!"
+login_ok = "Вход выполнен."
+login_failed = "Неверный пароль. Осталось попыток: {left}."
+login_locked = "Слишком много попыток входа. Повторите через {seconds} с."
+changepass_ok = "Пароль изменён."
+old_password_wrong = "Старый пароль неверен."
+timeout = "Время на вход истекло. Войдите снова."
+storage_error = "Ошибка хранилища авторизации. Сообщите администратору."
+player_only = "Команда доступна только игроку."
+usage = "Использование: /register <пароль> <пароль>, /login <пароль>, /changepass <старый> <новый>"
+
+[antibot]
+enabled = true
+max_connections_per_minute = 20
+max_sessions_per_ip = 3
+window_secs = 60
+block_duration_secs = 600
+whitelist = ["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"]
+
+[antibot.messages]
+ip_blocked = "Ваш IP временно заблокирован из-за подозрительной активности. Попробуйте позже."
+too_many_sessions = "Слишком много одновременных подключений с вашего IP."
+flood_kick = "Подключение с вашего IP временно ограничено из-за флуда."
+
+[antigrief]
+enabled = true
+
+[antigrief.chat]
+enabled = true
+max_messages = 4
+window_secs = 5
+message = "Не спамьте в чат: подождите {seconds} с."
+
+[antigrief.commands]
+enabled = true
+max_commands = 8
+window_secs = 5
+message = "Слишком много команд: подождите {seconds} с."
+
+[antigrief.packets]
+enabled = true
+max_packets_per_second = 400
+
+[antigrief.clicks]
+enabled = true
+max_clicks_per_second = 12
+
+[perms]
+enabled = true
+bootstrap_admins = []
+
+[essentials]
+enabled = true
+max_homes = 3
+tpa_timeout_secs = 60
+teleport_cooldown_secs = 5
+
+[protect]
+enabled = true
+retention_days = 14
+batch_interval_ms = 500
+default_radius = 10
+max_radius = 50
+
+[display]
+enabled = true
+update_interval_ms = 1000
+tab_enabled = true
+tab_header = ["", "<g:#FFB300:#FF6D00>&lOVERLOAD</g>", "&#6B7280────────────────", "&#6B7280Онлайн: &#E5E7EB%online%  &#6B7280•  &#6B7280TPS: &#E5E7EB%tps%", ""]
+tab_footer = ["", "&#6B7280Баланс: &#FFB300%balance%  &#6B7280•  &#6B7280Пинг: &#E5E7EB%ping%ms", ""]
+tab_player_format = "%prefix% %player%"
+sidebar_enabled = true
+sidebar_title = "<g:#FFB300:#FF6D00>&lOVERLOAD</g>"
+sidebar_lines = ["&#6B7280Игрок  &#E5E7EB%player%", "&#6B7280Группа  %prefix% &#FFB300%group%", "&#6B7280Баланс  &#FBBF24%balance%", "&#6B7280Онлайн  &#E5E7EB%online%", "&#6B7280Мир  &#E5E7EB%world%", "&#6B7280Координаты  &#E5E7EB%x%, %y%, %z%", "&#6B7280overload.server"]
+chat_enabled = true
+chat_format = "%prefix% &#E5E7EB%player% &#6B7280› &#F3F4F6%message%"
+
+[economy]
+enabled = true
+currency_name = "монет"
+currency_symbol = "$"
+symbol_position = "prefix"
+
+[economy.wealth_tax]
+enabled = false
+interval_minutes = 60
+exempt_permission = "overload.economy.tax_exempt"
+
+[[economy.wealth_tax.tiers]]
+min_balance = 1000.0
+percent = 1.0
+
+[[economy.wealth_tax.tiers]]
+min_balance = 10000.0
+percent = 2.5
+
+[[economy.wealth_tax.tiers]]
+min_balance = 50000.0
+percent = 5.0
+
+[menus]
+enabled = true
+
+[shop]
+enabled = true
+buy_quantity = 1
+sell_quantity = 1
+auto_fix_arbitrage = true
+tax_percent = 0.0
+
+[auction]
+enabled = true
+max_listings_per_player = 5
+listing_duration_hours = 48
+tax_percent = 5.0
+min_price = 1.0
+max_price = 1000000.0
+
+[map]
+enabled = true
+render_interval_ms = 2000
+max_chunks_per_tick = 2
+show_players = true
+hide_unauthenticated = true
+default_zoom = 1
+tile_storage = "sqlite"
+
+[map.web]
+enabled = true
+bind = "127.0.0.1:8088"
+public_url = ""
+refresh_seconds = 3
+
+[chat_filter]
+enabled = true
+mode = "mask"
+bypass_permission = "overload.chat.filter_bypass"
+blocked_words = ["хуй", "хуе", "хуё", "пизд", "бляд", "блят", "ебан", "ебат", "ебал", "ебу", "заеб", "наеб", "сука", "нахуй", "fuck", "shit", "bitch", "asshole", "cunt", "dick"]
+mask_char = "*"
+
+[chat_translate]
+enabled = false
+provider = "none"
+endpoint = ""
+api_key = ""
+timeout_ms = 800
+cache_ttl_seconds = 86400
+max_length = 200
+default_lang = "en"
+
+[ai_api]
+enabled = false
+bind = "127.0.0.1:8787"
+max_limit = 200
+tokens = []

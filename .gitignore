@@ -16,7 +16,14 @@
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.log
+
+# Server secrets / local runtime
+ops.json
+ops.json.*
+.env
+config/overload_core/
 
 # Editor / OS
 .DS_Store

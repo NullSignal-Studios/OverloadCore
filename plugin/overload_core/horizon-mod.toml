@@ -1,7 +1,7 @@
 id = "overload_core"
 name = "OverloadCore"
-version = "0.1.0"
-description = "Modular server core for Overload: auth, anti-bot and anti-grief protection."
+version = "1.0.0"
+description = "Modular server core for Overload: auth, permissions, economy, essentials, protection, display, menus, shop, auction, 2D map and web map, chat tools and local control plane."
 authors = ["Overload"]
 api = "0.2"
 side = "server"

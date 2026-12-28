@@ -787,6 +787,11 @@ fn schema_json() -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "api_version": "v1",
         "base_path": "/api/v1",
+        "sdk": {
+            "api_version": crate::api::API_VERSION,
+            "entrypoint": "overload_core::sdk",
+            "compatibility": "major = breaking, minor = backwards-compatible additions, patch = docs/fixes only"
+        },
         "auth": {
             "type": "bearer",
             "header": "Authorization: Bearer <token>",
@@ -861,6 +866,7 @@ fn schema_json() -> Value {
         "web_map": {
             "enabled": defaults.map.web.enabled,
             "bind": defaults.map.web.bind,
+            "loopback_default": true,
             "read_only": true,
             "independent_from_ai_api": true,
             "starts_only_when": "map.enabled = true and map.web.enabled = true",
