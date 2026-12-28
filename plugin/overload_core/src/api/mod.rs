@@ -302,6 +302,28 @@ impl OverloadAPI {
 
     /// Checks a node with wildcard support (`*`, `overload.*`, `overload.essentials.*`),
     /// negative nodes (`-node`), group weights, inheritance, user nodes and bootstrap admins.
+    /// Reads the player's personal locale preference, if stored.
+    pub fn player_locale(&self, player: u128) -> Option<String> {
+        self.storage().ok().and_then(|db| db.player_locale(player).ok().flatten())
+    }
+
+    /// Stores the player's personal locale preference.
+    pub fn set_player_locale(&self, player: u128, code: &str) -> Result<(), StorageError> {
+        let db = self.storage()?;
+        db.set_player_locale(player, code)
+    }
+
+    /// Locales shipped with this build.
+    pub fn available_locales(&self) -> &'static [&'static str] {
+        &["en", "ru"]
+    }
+
+    /// Effective locale code for a player (player pref -> config default -> en).
+    pub fn effective_locale(&self, player: u128, config_locale: &str) -> &'static str {
+        let pref = self.player_locale(player);
+        crate::core::locale::resolve_code(pref.as_deref(), config_locale)
+    }
+
     pub fn has_permission(&self, player: u128, node: &str) -> bool {
         let node = node.trim();
         if node.is_empty() {

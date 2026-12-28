@@ -1,0 +1,33 @@
+# OverloadCore locale catalog (English). Fallback chain:
+# player_lang -> config.locale -> "en" -> key.
+# Placeholders: {player}, {amount}, {version}, {current}, {latest}, [pos], [bal], [item], <g:...>.
+
+[meta]
+name = "English"
+code = "en"
+
+[common]
+unknown_command = "Unknown command."
+permission_denied = "You do not have permission: {node}."
+module_disabled = "Module {module} is disabled in configuration."
+not_authenticated = "Log in first: /login <password>"
+player_only = "This command is for players only."
+usage = "Usage: {usage}"
+
+[updates]
+check_started = "Checking for updates..."
+check_failed = "Update check failed: {error}"
+up_to_date = "OverloadCore is up to date ({version})."
+update_available = "New version available: {latest} (current {current})."
+update_available_admin = "OverloadCore update available: {latest} (you run {current}). Use /overload update check for details."
+changelog_summary = "Changelog summary:\n{summary}"
+apply_started = "Downloading update {version}..."
+apply_verified = "SHA-256 verified. Backup saved to {backup}. New artifact staged as {staged}. Restart the server to apply."
+apply_downgrade = "Refusing downgrade: {latest} is not newer than {current}."
+apply_no_hash = "Release has no SHA-256 hash file; aborting for safety."
+apply_failed = "Update failed: {error}"
+restart_hint = "Restart the server to apply the pending update."
+
+[locale]
+changed = "Locale set to {code}."
+invalid = "Unknown locale: {code}. Available: en, ru."

@@ -1,0 +1,33 @@
+# Каталог локализации OverloadCore (русский). Цепочка fallback:
+# player_lang -> config.locale -> "en" -> key.
+# Плейсхолдеры: {player}, {amount}, {version}, {current}, {latest}, [pos], [bal], [item], <g:...>.
+
+[meta]
+name = "Русский"
+code = "ru"
+
+[common]
+unknown_command = "Неизвестная команда."
+permission_denied = "Недостаточно прав: {node}."
+module_disabled = "Модуль {module} отключён в конфигурации."
+not_authenticated = "Сначала войдите в аккаунт: /login <пароль>"
+player_only = "Команда доступна только игроку."
+usage = "Использование: {usage}"
+
+[updates]
+check_started = "Проверка обновлений..."
+check_failed = "Проверка обновлений не удалась: {error}"
+up_to_date = "OverloadCore актуален ({version})."
+update_available = "Доступна новая версия: {latest} (текущая {current})."
+update_available_admin = "Доступно обновление OverloadCore: {latest} (у вас {current}). Подробности: /overload update check."
+changelog_summary = "Сводка изменений:\n{summary}"
+apply_started = "Загрузка обновления {version}..."
+apply_verified = "SHA-256 подтверждён. Резервная копия: {backup}. Новый артефакт в staging: {staged}. Перезапустите сервер для применения."
+apply_downgrade = "Отказ: {latest} не новее {current}."
+apply_no_hash = "В релизе нет файла хэша SHA-256; отмена ради безопасности."
+apply_failed = "Обновление не удалось: {error}"
+restart_hint = "Перезапустите сервер, чтобы применить отложенное обновление."
+
+[locale]
+changed = "Язык установлен: {code}."
+invalid = "Неизвестный язык: {code}. Доступны: en, ru."

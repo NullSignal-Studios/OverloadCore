@@ -12,9 +12,9 @@ Argon2id, std-only HTTP (`ai_api`, `map.web`), Python stdlib MCP-мост.
 
 ## Факты, которые нельзя путать
 
-- В реестре **15 модулей**: `auth`, `perms`, `economy`, `essentials`, `protect`, `display`, `menus`,
-  `shop`, `auction`, `map`, `chat_filter`, `chat_translate`, `ai_api`, `antibot`, `antigrief`
-  (14 базовых + `map`). Не добавляйте выдуманные модули; `core` — не модуль, а ядро/SDK.
+- В реестре **17 модулей**: `auth`, `perms`, `economy`, `essentials`, `locale`, `protect`, `display`, `menus`,
+  `shop`, `auction`, `map`, `chat_filter`, `chat_translate`, `ai_api`, `antibot`, `antigrief`, `updates`
+  (15 базовых + `map` + `locale` + `updates`). Не добавляйте выдуманные модули; `core` — не модуль, а ядро/SDK.
 - Один `impl Hooks` — в `plugin/overload_core/src/lib.rs`; он маршрутизирует хуки Horizon в
   `src/core/` и `src/modules/`.
 - Публичный контракт для аддонов — **только** `overload_core::sdk` (`src/sdk.rs`). Внутренности

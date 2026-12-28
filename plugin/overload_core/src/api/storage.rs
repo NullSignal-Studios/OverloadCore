@@ -544,6 +544,11 @@ impl Database {
                  lang        TEXT NOT NULL,
                  updated_at  INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS player_locale (
+                 player_uuid TEXT PRIMARY KEY NOT NULL,
+                 lang        TEXT NOT NULL,
+                 updated_at  INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS auction_listings (
                  id              INTEGER PRIMARY KEY AUTOINCREMENT,
                  seller_uuid     TEXT NOT NULL,
@@ -1169,6 +1174,29 @@ impl Database {
             params![uuid_key(uuid), lang, unix_now()],
         )
         .map_err(|e| db_error("write chat_lang", e))?;
+        Ok(())
+    }
+
+    /// Personal UI/system locale preference for a player.
+    pub fn player_locale(&self, uuid: u128) -> Result<Option<String>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT lang FROM player_locale WHERE player_uuid = ?1",
+            params![uuid_key(uuid)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| db_error("read player_locale", e))
+    }
+
+    pub fn set_player_locale(&self, uuid: u128, lang: &str) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO player_locale (player_uuid, lang, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(player_uuid) DO UPDATE SET lang = excluded.lang, updated_at = excluded.updated_at",
+            params![uuid_key(uuid), lang, unix_now()],
+        )
+        .map_err(|e| db_error("write player_locale", e))?;
         Ok(())
     }
 

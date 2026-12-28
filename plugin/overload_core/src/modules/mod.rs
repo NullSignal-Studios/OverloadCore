@@ -10,12 +10,13 @@ pub mod chat_translate;
 pub mod display;
 pub mod economy;
 pub mod essentials;
+pub mod locale;
 pub mod map;
 pub mod menus;
 pub mod perms;
 pub mod protect;
 pub mod shop;
-
+pub mod updates;
 use mod_api::ServerHost;
 
 use crate::api::OverloadAPI;

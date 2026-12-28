@@ -785,6 +785,8 @@ fn schema_json() -> Value {
     json!({
         "name": "OverloadCore Control Plane",
         "version": env!("CARGO_PKG_VERSION"),
+        "locales": ["en", "ru"],
+        "update_available": crate::modules::updates::update_available(),
         "api_version": "v1",
         "base_path": "/api/v1",
         "sdk": {
@@ -1456,7 +1458,8 @@ fn handle_status(host: &mut dyn ServerHost, api: &OverloadAPI) -> Result<Value, 
         "tick_rate": rate,
         "mspt": (mspt * 1000.0).round() / 1000.0,
         "online": players.len(),
-        "players": players
+        "players": players,
+        "update_available": crate::modules::updates::update_available()
     }))
 }
 

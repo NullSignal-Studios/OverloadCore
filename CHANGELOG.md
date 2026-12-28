@@ -3,6 +3,28 @@
 Все заметные изменения OverloadCore. Формат основан на Keep a Changelog; версии — SemVer.
 Публичный контракт SDK описан в [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.0.1] — 2026-12-28
+
+Patch release: двуязычная локализация, проверка обновлений и безопасное обновление одной командой.
+
+### Added
+
+- **Локализация EN/RU**: `locale = "en"` в `OverloadConfig`, персональный `/locale` (alias `/language`)
+  с сохранением в `player_locale`, каталоги `locales/en.toml` и `locales/ru.toml`, fallback-цепочка
+  `player_lang -> config.locale -> "en" -> key`, плейсхолдеры `{...}` и градиенты сохраняются.
+  `OverloadAPI::player_locale/set_player_locale/effective_locale/available_locales`.
+- **Update checker** (`[updates]`): асинхронная проверка GitHub Releases (`/releases/latest`), таймаут и кэш,
+  уведомление в консоль при старте/проверке, уведомление админов с `overload.admin.update` при входе,
+  поле `update_available` в `/api/v1/status` и `/api/v1/schema`.
+- **`/overload update`**: `check` (принудительная проверка + сводка changelog), `apply` (скачивание
+  артефакта, проверка SHA-256 по файлу хэша релиза, бэкап в `backups/pre-update-<ver>/`, staging
+  `.pending`, helper `update.sh`/`update.ps1`, защита от даунгрейда и от применения без хэша).
+- `README.ru.md` + ссылка в `README.md`.
+
+### Changed
+
+- Версия пакета: `1.0.0` → `1.0.1` (`Cargo.toml`, `Cargo.lock`, `horizon-mod.toml`).
+
 ## [1.0.0] — 2026-12-28
 
 Первый стабильный релиз для **Horizon Server 26.4.1** (Minecraft Java 26.4.1), Rust 1.99.1, SQLite.

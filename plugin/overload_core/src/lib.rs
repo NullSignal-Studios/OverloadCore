@@ -45,6 +45,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::perms::PERMS,
             &crate::modules::economy::ECONOMY,
             &crate::modules::essentials::ESSENTIALS,
+            &crate::modules::locale::LOCALE,
             &crate::modules::protect::PROTECT,
             &crate::modules::chat_filter::CHAT_FILTER,
             &crate::modules::chat_translate::CHAT_TRANSLATE,
@@ -56,6 +57,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::ai_api::AI_API,
             &crate::modules::antibot::ANTIBOT,
             &crate::modules::antigrief::ANTIGRIEF,
+            &crate::modules::updates::UPDATES,
         ];
         OverloadRuntime::new(Arc::new(OverloadAPI::new()), modules)
     })
@@ -211,12 +213,14 @@ impl Hooks for OverloadCore {
         crate::modules::perms::register_commands(event);
         crate::modules::economy::register_commands(event);
         crate::modules::essentials::register_commands(event);
+        crate::modules::locale::register_commands(event);
         crate::modules::protect::register_commands(event);
         crate::modules::display::register_commands(event);
         crate::modules::menus::register_commands(event);
         crate::modules::shop::register_commands(event);
         crate::modules::auction::register_commands(event);
         crate::modules::map::register_commands(event);
+        crate::modules::updates::register_commands(event);
         crate::modules::chat_translate::register_commands(event);
     }
 
@@ -291,6 +295,10 @@ impl Hooks for OverloadCore {
             return flow;
         }
         let flow = crate::modules::map::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        let flow = crate::modules::updates::run_mod_command(host, rt.api(), event);
         if !matches!(flow, Flow::Continue) {
             return flow;
         }

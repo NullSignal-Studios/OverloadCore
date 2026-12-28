@@ -17,6 +17,8 @@ pub const CONFIG_FILE: &str = "overload_core/config.toml";
 pub struct OverloadConfig {
     /// Record module events into the SQLite audit log.
     pub log_events: bool,
+    /// Default locale for console/logs/system messages and new players ("en" or "ru").
+    pub locale: String,
     pub auth: AuthConfig,
     pub antibot: AntiBotConfig,
     pub antigrief: AntiGriefConfig,
@@ -32,12 +34,14 @@ pub struct OverloadConfig {
     pub chat_filter: ChatFilterConfig,
     pub chat_translate: ChatTranslateConfig,
     pub ai_api: AiApiConfig,
+    pub updates: UpdatesConfig,
 }
 
 impl Default for OverloadConfig {
     fn default() -> Self {
         Self {
             log_events: true,
+            locale: "en".into(),
             auth: AuthConfig::default(),
             antibot: AntiBotConfig::default(),
             antigrief: AntiGriefConfig::default(),
@@ -53,6 +57,7 @@ impl Default for OverloadConfig {
             chat_filter: ChatFilterConfig::default(),
             chat_translate: ChatTranslateConfig::default(),
             ai_api: AiApiConfig::default(),
+            updates: UpdatesConfig::default(),
         }
     }
 }
@@ -865,5 +870,32 @@ pub fn load_or_create(host: &dyn ServerHost) -> LoadResult {
             config: OverloadConfig::default(),
             error: format!("config/{CONFIG_FILE}: {error}"),
         },
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdatesConfig {
+    /// Enable background update checks against GitHub Releases.
+    pub check_enabled: bool,
+    /// GitHub repository in `owner/name` form.
+    pub repo: String,
+    /// Release channel: `stable` or `prerelease`.
+    pub channel: String,
+    /// Interval between checks, in hours.
+    pub check_interval_hours: u64,
+    /// Notify admins with `overload.admin.update` on join when an update is available.
+    pub notify_admins_on_join: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            check_enabled: true,
+            repo: "djaleeecx/OverloadCore".into(),
+            channel: "stable".into(),
+            check_interval_hours: 12,
+            notify_admins_on_join: true,
+        }
     }
 }

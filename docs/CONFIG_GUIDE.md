@@ -267,3 +267,13 @@ public_url = ""
   тестов удалите `config/overload_core/config.toml`, `shop.toml` и при необходимости
   `horizon-mod-data/overload_core/` (БД/миры) — сервер пересоздаст чистые шаблоны.
 - Перед коммитом: `git grep` по токенам/IP/тестовым никам и `git status` должны быть чистыми.
+
+## Локализация и обновления (v1.0.1)
+
+- locale = "en" - язык консоли/логов/системных сообщений и дефолт для новых игроков (en/u).
+  Персональный /locale <code> сохраняется в player_locale и имеет приоритет над дефолтом.
+- [updates]: check_enabled, epo, channel (stable/prerelease), check_interval_hours,
+  
+otify_admins_on_join. Проверка GitHub Releases асинхронная; при наличии новой версии
+  консоль получает одно уведомление, админы с overload.admin.update - при входе,
+  /api/v1/status отдаёт update_available.

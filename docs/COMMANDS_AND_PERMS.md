@@ -142,3 +142,11 @@
 # проверить эффективное право
 /perm check Helper overload.protect.rollback
 ```
+
+## v1.0.1 additions
+
+- /locale [code] (alias /language) - set personal UI/system locale (en/u).
+  Node: overload.locale.use. Console prints usage.
+- /overload update check - force GitHub Releases check, show current vs latest + changelog summary.
+  /overload update (or pply) - download + verify SHA-256, backup, stage .pending, helper script.
+  Node: overload.admin.update (console allowed).

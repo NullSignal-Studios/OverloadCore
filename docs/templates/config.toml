@@ -2,6 +2,7 @@
 # Changes take effect after a server restart.
 
 log_events = true
+locale = "en"
 
 [auth]
 enabled = true
@@ -178,3 +179,10 @@ enabled = false
 bind = "127.0.0.1:8787"
 max_limit = 200
 tokens = []
+
+[updates]
+check_enabled = true
+repo = "djaleeecx/OverloadCore"
+channel = "stable"
+check_interval_hours = 12
+notify_admins_on_join = true
