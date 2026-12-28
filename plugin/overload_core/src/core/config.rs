@@ -75,6 +75,8 @@ pub struct MapConfig {
     pub default_zoom: u8,
     /// Tile persistence backend; `"sqlite"` stores tiles in `map_tiles`.
     pub tile_storage: String,
+    /// Built-in read-only web map server (independent from `ai_api`).
+    pub web: MapWebConfig,
 }
 
 impl Default for MapConfig {
@@ -87,6 +89,31 @@ impl Default for MapConfig {
             hide_unauthenticated: true,
             default_zoom: 1,
             tile_storage: "sqlite".into(),
+            web: MapWebConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapWebConfig {
+    /// Enable the embedded read-only web map (never starts when `map.enabled = false`).
+    pub enabled: bool,
+    /// Listen address for the standalone web server (LAN default `0.0.0.0:8088`).
+    pub bind: String,
+    /// Optional public URL shown as a clickable link in `/map`.
+    pub public_url: String,
+    /// Browser auto-refresh interval, in seconds.
+    pub refresh_seconds: u64,
+}
+
+impl Default for MapWebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind: "0.0.0.0:8088".into(),
+            public_url: String::new(),
+            refresh_seconds: 3,
         }
     }
 }

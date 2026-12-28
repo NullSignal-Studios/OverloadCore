@@ -5,7 +5,7 @@
 `economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
 `protect` (асинхронный блок-лог, поиск, откат и восстановление), `display` (Tab, sidebar и
 интерактивный чат), `menus` (виртуальные GUI-меню и `/menu`), `shop` (серверный магазин `/shop`),
-`auction` (аукцион игроков `/ah`), `map` (2D-карта мира и API оверлеев), `chat_filter`
+`auction` (аукцион игроков `/ah`), `map` (2D-карта мира, API оверлеев и встроенная веб-карта), `chat_filter`
 (настраиваемый фильтр чата), `chat_translate` (опциональный переводчик сообщений и `/lang`),
 `ai_api` (локальный Control Plane и MCP stdio-мост), `antibot` (лимиты подключений) и `antigrief`
 (антиспам чата, команд, пакетов и кликов).
@@ -318,11 +318,12 @@
   count диапазоном 1..99 (стак игрока всегда в этих пределах), а иконка лота показывает исходный
   count; кастомные GUI-модели/анимации не используются, только ванильные слоты, custom_name и lore.
 
-### `map` — лёгкая 2D-карта мира и API оверлеев
+### `map` — лёгкая 2D-карта мира, API оверлеев и веб-карта
 - **Секция `[map]`:** `enabled = true`, `render_interval_ms = 2000`, `max_chunks_per_tick = 2`,
-  `show_players = true`, `hide_unauthenticated = true`, `default_zoom = 1`, `tile_storage = "sqlite"`.
-  Ленивость: при `enabled = false` таблицы `map_tiles`/`map_hidden` не создаются, фоновый рендер и
-  снимки игроков не запускаются; при включённом модуле таблицы создаются через
+  `show_players = true`, `hide_unauthenticated = true`, `default_zoom = 1`, `tile_storage = "sqlite"`,
+  `[map.web]`: `enabled = true`, `bind = "0.0.0.0:8088"`, `public_url = ""`, `refresh_seconds = 3`.
+  Ленивость: при `enabled = false` таблицы `map_tiles`/`map_hidden` не создаются, фоновый рендер,
+  снимки игроков и веб-сервер не запускаются; при включённом модуле таблицы создаются через
   `Database::ensure_map_tables()` (вне общей миграции `Database::open`).
 - **Тайлы и рендер:** таблица `map_tiles` (`dim, cx, cz, version, updated_at, colors BLOB 16x16 RGBA,
   heights BLOB 16xi16`) с ключом `(dim, cx, cz)`; `version` инкрементируется при каждом перерендере
@@ -345,17 +346,41 @@
   `spawn`); каждый варп → `id="warp:<name>"`, слой `warps` (`#38BDF8`, иконка `warp`). Синхронизация
   идёт при включении карты, в каждом проходе рендера и сразу после успешных `/setspawn`, `/setwarp`,
   `/delwarp` (маркер переносится/удаляется вместе с записью).
+- **Встроенная веб-карта `[map.web]`:** отдельный лёгкий HTTP-сервер в потоке `overload-map-web`
+  на `std::net::TcpListener` (без внешних зависимостей, соединения обрабатываются короткими
+  потоками с лимитом 32 и таймаутами 5 с, игровой тик не блокируется). Стартует только при
+  `map.enabled && map.web.enabled`: при `map.web.enabled = false` или `map.enabled = false` порт 8088
+  не открывается; при выключении/релоаде/остановке сервера поток останавливается и порт
+  освобождается. **Строго read-only:** только `GET`/`HEAD` (остальные методы — `405` с
+  `Allow: GET, HEAD`), нет токенов и доступа к конфигу/экономике/логам/`ai_api` (`/api/v1/*` и
+  прочие неизвестные пути на 8088 — `404`), `ai_api` остаётся строго на `127.0.0.1:8787`.
+  Эндпоинты: `GET /` (и `/index.html`) — встроенная страница `include_str!("web_index.html")`
+  (offline, без CDN и внешних URL, dark cyber/янтарь-графит), `GET /api/meta` (измерения, доступные
+  слои, число тайлов, `refresh_seconds`, `revision` для кэша), `GET /api/overlays?dim=&layer=`
+  (маркеры/регионы/видимые игроки с учётом `show_players`, `hide_unauthenticated` и `/map hide`),
+  `GET /api/tiles?dim=&min_cx=&max_cx=&min_cz=&max_cz=` (пакетно до 64×64 чанков: `colors_hex`,
+  `heights`, `version`, `updated_at`; иное окно/кривые параметры — `400`). UI: полноэкранный
+  `<canvas>`, перетаскивание мышью, pan и pinch-зум на телефоне, зум колесом и кнопками `+`/`-`,
+  кнопка «Центр на спавне», отрисовка тайлов с затенением рельефа, регионов (чанки и полигоны),
+  маркеров и игроков с никами, панель слоёв (чекбоксы вкл/выкл), координаты курсора под мышью,
+  автообновление раз в `refresh_seconds` с кэшем тайлов по `version` (окно перезапрашивается при
+  смене `revision`, панорамировании/зуме/измерении). Ответы с `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, для HTML — CSP.
 - **Команды и права:** `/map` (`overload.map.use`) — текущий чанк `(cx, cz)`, координаты, статус карты
-  (тайлы/очередь/скрыт ли игрок), ближайшие маркеры и регионы; `/map layers` — активные слои с числом
+  (тайлы/очередь/скрыт ли игрок), строка «Веб-карта: …» (кликабельная ссылка `OpenUrl` при заданном
+  `map.web.public_url` или конкретном `bind`; для LAN-`0.0.0.0` — подсказка `http://<ip>:<port>/` и
+  локальный адрес), ближайшие маркеры и регионы; `/map layers` — активные слои с числом
   маркеров/регионов; `/map hide` / `/map show` (`overload.map.privacy`) — скрыть/показать себя на
-  карте (SQLite `map_hidden`, сохраняется после перезахода); `/map render` (`overload.map.admin`) —
-  приоритетно поставить текущий чанк в очередь перерендера и запустить проход на следующем тике.
-  Ноды `use` и `privacy` выданы группе `default`.
+  карте (SQLite `map_hidden`, сохраняется после перезахода и действует и в `ai_api`, и в веб-карте);
+  `/map render` (`overload.map.admin`) — приоритетно поставить текущий чанк в очередь перерендера и
+  запустить проход на следующем тике. Ноды `use` и `privacy` выданы группе `default`.
 - **Ограничения 26.4.1:** прямого чтения незагруженных чанков без форсирования нет — индексируются
   только загруженные чанки (и только вокруг активных игроков/по изменениям), поэтому удалённые
-  незагруженные области появляются на карте по мере прогрузки; рендер идёт в серверном тике с
-  бюджетом (без отдельного потока), поэтому не роняет TPS; `tile_storage` поддерживает только
-  `"sqlite"`; реестр оверлеев не персистентный (хранится в памяти процесса).
+  незагруженные области появляются на карте по мере прогрузки; рендер тайлов идёт в серверном тике
+  с бюджетом (без отдельного потока), поэтому не роняет TPS; `tile_storage` поддерживает только
+  `"sqlite"`; реестр оверлеев не персистентный (хранится в памяти процесса); веб-карта не имеет
+  аутентификации и по умолчанию слушает LAN (`0.0.0.0:8088`) — доступ ограничивается файрволом или
+  сменой `map.web.bind`/`public_url`.
 
 ### `chat_filter` — настраиваемый фильтр чата
 - **Секция `[chat_filter]`:** `enabled = true`, `mode = "mask"` (`mask` — замена совпавшего слова
@@ -421,7 +446,9 @@
     и число отрендеренных тайлов), `GET /api/v1/map/overlays?dim=&layer=` (маркеры, регионы и
     видимые позиции игроков по правилам `show_players`/`hide_unauthenticated`/`/map hide`),
     `GET /api/v1/map/tile?dim=&cx=&cz=` (данные тайла: `version`, `updated_at`, `colors_hex` 16x16
-    RGBA, `heights` 256×i16);
+    RGBA, `heights` 256×i16); в `/schema` секция `[map.web]` отражена в `config.map.web` и блоке
+    `web_map` (read-only эндпоинты `/`, `/api/meta`, `/api/overlays`, `/api/tiles` на отдельном порту,
+    независимом от `ai_api`), в `/config` — в `map.web`;
   - `investigate`: `GET /api/v1/logs/protect?u=&since=&r=&x=&y=&z=&dim=&limit=`,
     `GET /api/v1/logs/economy?u=&since=&limit=`,
     `GET /api/v1/investigate?u=&since=&limit=` (профиль + `co_logs` + `eco_transactions` + общая
@@ -499,6 +526,8 @@ OverloadCore/
 │           │                     craft_guard.rs (анти-арбитраж по нативным рецептам), default_shop.toml
 │           ├── auction/mod.rs    auction_listings, /ah, /ah sell, /ah cancel, налог и истечение
 │           ├── map/mod.rs        2D-тайлы map_tiles, грязная очередь, API оверлеев, /map, ai_api
+│           ├── map/web.rs        встроенный read-only HTTP-сервер веб-карты (поток overload-map-web)
+│           ├── map/web_index.html офлайн canvas-UI веб-карты (без CDN)
 │           ├── chat_filter/mod.rs настраиваемый фильтр чата (mask/block/log_only, обход по праву)
 │           ├── chat_translate/   Translator trait, /lang, SQLite chat_lang, кэш, метки, async-пайплайн
 │           ├── ai_api/mod.rs     локальный HTTP Control Plane /api/v1 и очередь серверных задач
@@ -658,6 +687,12 @@ show_players = true             # позиции игроков в /api/v1/map/o
 hide_unauthenticated = true     # не показывать неавторизованных игроков
 default_zoom = 1                # 1 = 16x16 блоков на тайл
 tile_storage = "sqlite"         # таблица map_tiles (создаётся лениво)
+
+[map.web]
+enabled = true                  # встроенная read-only веб-карта (не стартует при map.enabled = false)
+bind = "0.0.0.0:8088"           # LAN: ПК и телефон; 127.0.0.1:8088 — только локально
+public_url = ""                 # опционально: кликабельная ссылка в /map
+refresh_seconds = 3             # автообновление UI и /api/meta
 
 [chat_filter]
 enabled = true
@@ -993,6 +1028,33 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   без токена — `401`, токен без `read` — `403`, `POST /map/meta` — `405`; unit-тест
   `overlay_api_registers_updates_and_removes_markers_and_regions` проверяет
   `register/remove_map_marker/region` и чтение через API.
+- `map.web` (Sprint 10): `cargo test --lib` — 11/11 (добавлены `web_ui_is_embedded_and_server_is_get_only`,
+  `web_map_link_prefers_public_url_and_explains_unspecified_bind`,
+  `query_parsing_decodes_percent_and_ignores_empty_segments`), SHA-256 native == engine
+  `fa839e27336141e27f03d6908f1031b09abab30903fe731fc7d4f2f9296990e8`; свежий `config.toml` —
+  180 строк с `[map.web]` (`enabled = true`, `bind = "0.0.0.0:8088"`, `public_url = ""`,
+  `refresh_seconds = 3`), при дефолтном конфиге открыты `25565` и `0.0.0.0:8088`, `127.0.0.1:8787`
+  закрыт; `GET /` — `200 text/html` (offline canvas UI без внешних URL, CSP, `no-store`/`nosniff`),
+  `GET /api/meta` — `200` (`dimensions`, `layers`, `tiles_rendered=162`, `revision="162:349"`,
+  `refresh_seconds=3`), `GET /api/overlays?dim=minecraft:overworld` — `200` (маркеры `spawn [system]`
+  и `warp:market [warps]`, фильтры `dim=overworld`/`layer=warps|system`), `GET /api/tiles?dim=
+  minecraft:overworld&min_cx=-4&max_cx=8&min_cz=-12&max_cz=4` — `200` (`99` тайлов, `colors_hex`
+  len 2048 и `heights` len 256 побайтно совпали с SQLite, версии совпали; пустое окно — `count=0`),
+  `HEAD /` и `HEAD /api/meta` — `200` без тела; с онлайн-`PosTester` `/api/overlays` содержал
+  `PosTester` (`authenticated=true`), `/map hide` убрал его из `players` (маркеры остались),
+  `/map show` вернул; `/map` в чате показал `Веб-карта: http://<ip>:8088/ (локально:
+  http://127.0.0.1:8088/)`, а с `public_url = "http://192.168.1.50:8088/"` (PATCH `ai_api`) —
+  `Веб-карта: http://192.168.1.50:8088/`; headless Edge (1280×800) отрисовал тайлы, маркеры,
+  игрока и панель слоёв; на `8088` все `/api/v1/*` (`config`, `status`, `schema`, `map/meta`,
+  `players/...`) и `/api/config`, `/.env`, `/config.toml` — `404` (в т.ч. с валидным bearer),
+  `POST/PATCH/PUT/DELETE/OPTIONS` — `405` (`Allow: GET, HEAD`), неверные параметры `/api/tiles` —
+  `400`; `ai_api` на `127.0.0.1:8787` продолжил работать: `/schema` содержит `web_map` и
+  `config.map.web`, `/config` — `map.web` и `***` вместо токенов; PATCH `map.web.enabled=false`
+  закрыл `8088`, PATCH `enabled=true` открыл снова, PATCH `map.enabled=false` закрыл `8088` и
+  `map/meta` вернул `enabled=false`, PATCH `map.enabled=true` вернул `8088`; после перезапуска с
+  `map.web.enabled=false` и с `map.enabled=false, map.web.enabled=true` порт `8088` не открывался;
+  финальный дефолтный конфиг: `ai_api.enabled=false`, `tokens=[]`, сервер на `25565`, `8088` открыт
+  (дефолтная веб-карта), `8787` закрыт.
 
 ## Git и GitHub
 

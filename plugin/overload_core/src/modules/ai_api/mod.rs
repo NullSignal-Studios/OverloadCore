@@ -858,11 +858,19 @@ fn schema_json() -> Value {
         },
         "config": config,
         "config_sections": ["auth", "antibot", "antigrief", "perms", "essentials", "protect", "display", "economy", "menus", "shop", "auction", "map", "chat_filter", "chat_translate", "ai_api"],
+        "web_map": {
+            "enabled": defaults.map.web.enabled,
+            "bind": defaults.map.web.bind,
+            "read_only": true,
+            "independent_from_ai_api": true,
+            "starts_only_when": "map.enabled = true and map.web.enabled = true",
+            "endpoints": ["/", "/api/meta", "/api/overlays?dim=&layer=", "/api/tiles?dim=&min_cx=&max_cx=&min_cz=&max_cz="]
+        },
         "config_notes": {
             "ai_api": "read-only via API; token values are always masked and preserved on PATCH",
             "chat_filter": "blocked_words and matching settings are returned as configured; bypass_permission is a permission node",
             "chat_translate": "api_key is masked as *** in GET /config and preserved on PATCH unless explicitly replaced",
-            "map": "map_tiles and map_hidden are created lazily only when map.enabled = true; map.tile_storage supports sqlite",
+            "map": "map_tiles and map_hidden are created lazily only when map.enabled = true; map.tile_storage supports sqlite; [map.web] is a separate read-only HTTP server (never started when map.enabled = false) and is not part of ai_api",
             "log_events": "top-level boolean"
         }
     })

@@ -1214,6 +1214,49 @@ impl Database {
         .map_err(|e| db_error("read map tile", e))
     }
 
+    /// Cheap change indicator for the rendered tile set: `(count, sum(version))`.
+    pub fn map_tiles_revision(&self) -> Result<(i64, i64), StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(version), 0) FROM map_tiles",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| db_error("map tiles revision", e))
+    }
+
+    /// Batch read of rendered tiles inside a chunk-coordinate window (used by the web map).
+    pub fn map_tiles_in_window(
+        &self,
+        dim: &str,
+        min_cx: i32,
+        max_cx: i32,
+        min_cz: i32,
+        max_cz: i32,
+        limit: u32,
+    ) -> Result<Vec<MapTileRow>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT dim, cx, cz, version, updated_at, colors, heights
+                 FROM map_tiles
+                 WHERE dim = ?1 AND cx BETWEEN ?2 AND ?3 AND cz BETWEEN ?4 AND ?5
+                 ORDER BY cz, cx LIMIT ?6",
+            )
+            .map_err(|e| db_error("prepare map tiles window", e))?;
+        let rows = stmt
+            .query_map(
+                params![dim, min_cx, max_cx, min_cz, max_cz, i64::from(limit.max(1))],
+                map_tile_row,
+            )
+            .map_err(|e| db_error("query map tiles window", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_error("read map tile row", e))?);
+        }
+        Ok(out)
+    }
+
     /// Stores a rendered tile, incrementing `version` (`1` for a new tile).
     pub fn map_upsert_tile(
         &self,

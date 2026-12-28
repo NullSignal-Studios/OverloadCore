@@ -20,7 +20,7 @@
   `config.toml` генерируется компактно с явным `enabled` у каждого модуля; второстепенные файлы
   (например `config/overload_core/shop.toml`) создаются лениво только при включённом модуле и не
   перезаписываются, если уже существуют. Выключенные модули не запускают фоновые потоки (protect
-  writer, ai_api HTTP, shop catalog, chat-translate workers).
+  writer, ai_api HTTP, map web HTTP, shop catalog, chat-translate workers).
 
 ## Структура
 - `plugin/overload_core/src/lib.rs` — единственный `impl Hooks`; тонкая маршрутизация событий Horizon в ядро.
@@ -80,6 +80,19 @@
   `map_markers()/map_regions()`, автопубликация `spawn`/варпов (`sync_essential_overlays` вызывается
   из `essentials` после `/setspawn`/`/setwarp`/`/delwarp`), команды `/map [layers|hide|show|render]`
   (`overload.map.use|privacy|admin`), read-эндпоинты `/api/v1/map/{meta,overlays,tile}`.
+  `src/modules/map/web.rs` — отдельный read-only HTTP-сервер веб-карты в потоке `overload-map-web`
+  (`std::net::TcpListener`, соединения — короткими потоками с лимитом 32; `GET`/`HEAD` only, `405`
+  на остальные методы, `/api/v1/*` → `404`, без токенов и доступа к `ai_api`/конфигу/экономике/логам).
+  Стартует только при `map.enabled && map.web.enabled` (`[map.web]`: `enabled=true`,
+  `bind="0.0.0.0:8088"`, `public_url=""`, `refresh_seconds=3`), останавливается в `map::on_disable`
+  (server stop) и в начале `map::on_enable` (hot reload PATCH `config`). Эндпоинты: `GET /` —
+  `include_str!("web_index.html")` (офлайн canvas-UI dark cyber/янтарь, мышь + touch pinch/pan, зум,
+  центр на спавне, слои, регионы, маркеры, игроки, координаты, автообновление с кэшем по `version`),
+  `GET /api/meta` (`dimensions`, `layers`, `tiles`, `refresh_seconds`, `revision`), `GET /api/overlays`
+  (тот же `api_overlays_json`, что у `ai_api`, с учётом `show_players`/`hide_unauthenticated`/
+  `/map hide`), `GET /api/tiles` (пакетно до 64×64 чанков через `Database::map_tiles_in_window`).
+  `[map.web]` отражён в `/api/v1/schema` (`config.map.web`, `web_map`) и `/api/v1/config`; `/map`
+  выводит кликабельный `public_url` или подсказку `http://<ip>:<port>`.
 - `src/modules/chat_filter/` — настраиваемый фильтр чата (`[chat_filter]`: `mask`/`block`/`log_only`,
   `bypass_permission`, `blocked_words`, `mask_char`); нормализация (регистр, `ё→е`, leet-замены,
   схлопывание повторов, префиксное совпадение); `audit_log` `chat_filter` + лог; вызывается из

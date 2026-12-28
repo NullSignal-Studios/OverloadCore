@@ -11,9 +11,12 @@ use std::{
 
 use mod_api::{
     BlockChangedByEvent, Command, CommandSource, Flow, Heightmap, HostBlockStates, LevelHost,
-    RegisterCommandsEvent, RunModCommandEvent, ServerHost, Text,
+    RegisterCommandsEvent, RunModCommandEvent, ServerHost, Text, TextHover,
+    text::{TextClick, TextStyle},
 };
 use serde_json::{Value, json};
+
+mod web;
 
 use crate::{
     api::{
@@ -370,6 +373,7 @@ impl OverloadModule for MapModule {
     }
 
     fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+        web::stop();
         let cfg = &config.map;
         if !cfg.enabled {
             {
@@ -419,10 +423,18 @@ impl OverloadModule for MapModule {
             state.next_render = Instant::now() + render_interval(cfg);
         }
         sync_essential_overlays(api);
+        if cfg.web.enabled {
+            if let Err(error) = web::start(&cfg.web) {
+                state().config.enabled = false;
+                remove_auto_overlays(api);
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
     fn on_disable(&self, api: &OverloadAPI) {
+        web::stop();
         {
             let mut state = state();
             state.tables_ready = false;
@@ -629,6 +641,27 @@ fn cmd_summary(
             "2D-карта: включена • тайлов: {tiles} • в очереди: {queued} • скрыты на карте: {}",
             if hidden { "да" } else { "нет" }
         )));
+        let web_cfg = state().config.web.clone();
+        if let Some((url, clickable)) = web::map_link(&web_cfg) {
+            if clickable {
+                let mut style = TextStyle::default();
+                style.color = Some("aqua".to_owned());
+                style.underlined = Some(true);
+                style.click = Some(TextClick::OpenUrl(url.clone()));
+                style.hover = Some(TextHover::Text(Box::new(plain(format!(
+                    "Открыть веб-карту: {url}"
+                )))));
+                lines.push(Text::literal(format!("Веб-карта: {url}")).with_style(style));
+            } else {
+                lines.push(yellow(format!(
+                    "Веб-карта: {url} (локально: http://127.0.0.1:{}/)",
+                    url.rsplit(':')
+                        .next()
+                        .and_then(|tail| tail.trim_end_matches('/').parse::<u16>().ok())
+                        .unwrap_or(8088)
+                )));
+            }
+        }
         let mut markers: Vec<(f64, MapMarker)> = api
             .map_markers()
             .into_iter()
@@ -806,7 +839,29 @@ fn cmd_render(
     ))]
 }
 
-// --- ai_api read helpers -------------------------------------------------------------------
+// --- ai_api / web read helpers -------------------------------------------------------------
+
+/// Normalises a dimension query (`overworld` -> `minecraft:overworld`).
+pub(crate) fn normalize_map_dim(raw: &str) -> String {
+    let dim = raw.trim().to_ascii_lowercase();
+    if dim.is_empty() {
+        "minecraft:overworld".into()
+    } else if dim.contains(':') {
+        dim
+    } else {
+        format!("minecraft:{dim}")
+    }
+}
+
+fn colors_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
 
 /// `GET /api/v1/map/meta` payload.
 pub(crate) fn api_meta_json(api: &OverloadAPI) -> Value {
@@ -1026,11 +1081,6 @@ pub(crate) fn api_tile_json(
         .map_tile(dim, cx, cz)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("map tile {dim} ({cx}, {cz}) not found"))?;
-    let colors_hex: String = tile
-        .colors
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
     Ok(json!({
         "dim": tile.dim,
         "cx": tile.cx,
@@ -1039,7 +1089,99 @@ pub(crate) fn api_tile_json(
         "updated_at": tile.updated_at,
         "size": 16,
         "format": "rgba8_x_fastest+height_i16",
-        "colors_hex": colors_hex,
+        "colors_hex": colors_hex(&tile.colors),
         "heights": tile.heights
+    }))
+}
+
+/// `GET /api/meta` payload of the embedded read-only web map.
+pub(crate) fn web_meta_json(api: &OverloadAPI) -> Value {
+    let mut meta = api_meta_json(api);
+    let (enabled, refresh_seconds) = {
+        let state = state();
+        (state.config.enabled, state.config.web.refresh_seconds.clamp(1, 300))
+    };
+    let revision = if enabled {
+        api.storage()
+            .ok()
+            .and_then(|db| db.map_tiles_revision().ok())
+    } else {
+        None
+    };
+    let Some(object) = meta.as_object_mut() else {
+        return meta;
+    };
+    let mut dims: Vec<String> = object
+        .get("dimensions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if dims.is_empty() {
+        dims.push("minecraft:overworld".into());
+    }
+    object.insert("dimensions".into(), json!(dims));
+    object.insert("refresh_seconds".into(), json!(refresh_seconds));
+    object.insert(
+        "revision".into(),
+        json!(revision
+            .map(|(count, version_sum)| format!("{count}:{version_sum}"))
+            .unwrap_or_else(|| "0:0".into())),
+    );
+    meta
+}
+
+/// `GET /api/tiles` payload of the embedded web map (batch window, max 64x64 chunks).
+pub(crate) fn web_tiles_json(
+    api: &OverloadAPI,
+    dim: &str,
+    min_cx: i32,
+    max_cx: i32,
+    min_cz: i32,
+    max_cz: i32,
+) -> Result<Value, String> {
+    if !is_enabled() {
+        return Err("map is disabled".into());
+    }
+    let width = i64::from(max_cx) - i64::from(min_cx) + 1;
+    let height = i64::from(max_cz) - i64::from(min_cz) + 1;
+    if width <= 0 || height <= 0 {
+        return Err("invalid tile window".into());
+    }
+    let limit = (width * height).clamp(1, 4096) as u32;
+    let db = api.storage().map_err(|error| error.to_string())?;
+    let rows = db
+        .map_tiles_in_window(dim, min_cx, max_cx, min_cz, max_cz, limit)
+        .map_err(|error| error.to_string())?;
+    let tiles: Vec<Value> = rows
+        .iter()
+        .map(|tile| {
+            json!({
+                "cx": tile.cx,
+                "cz": tile.cz,
+                "version": tile.version,
+                "updated_at": tile.updated_at,
+                "colors_hex": colors_hex(&tile.colors),
+                "heights": tile.heights
+            })
+        })
+        .collect();
+    Ok(json!({
+        "dim": dim,
+        "window": {
+            "min_cx": min_cx,
+            "max_cx": max_cx,
+            "min_cz": min_cz,
+            "max_cz": max_cz
+        },
+        "count": tiles.len(),
+        "size": 16,
+        "format": "rgba8_x_fastest+height_i16",
+        "tiles": tiles
     }))
 }
