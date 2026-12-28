@@ -174,4 +174,5 @@ unit-тестами `cargo test --lib`).
 
 ## Лицензия
 
-MIT.
+MIT — см. [LICENSE](LICENSE). Сообщения об уязвимостях — через приватные GitHub Security Advisories,
+см. [SECURITY.md](SECURITY.md).
