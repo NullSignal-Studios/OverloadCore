@@ -66,37 +66,40 @@ impl OverloadModule for UpdatesModule {
     fn on_tick(&self, host: &mut dyn ServerHost, api: &OverloadAPI, config: &OverloadConfig) {
         let mut s = state();
         s.config = config.updates.clone();
-        if !s.config.check_enabled {
-            // still process pending notifications
-            process_pending(host, api, &s.config);
+        let cfg = s.config.clone();
+        let checking = s.checking;
+        let last_check = s.last_check;
+        let info = s.info.clone();
+        let notified = s.notified_console;
+        drop(s);
+
+        if !cfg.check_enabled {
+            process_pending(host, api, &cfg);
             return;
         }
         let now = unix_now();
-        let interval = s.config.check_interval_hours.max(1) * 3600;
-        // check thread completion is handled by spawn_check setting state.info
-        // detect completion: if checking and info updated timestamp > last_check
-        if s.checking {
-            // nothing; thread will clear checking? We'll clear in run_check wrapper via state update
-        }
-        if !s.checking && (s.last_check == 0 || now.saturating_sub(s.last_check) >= interval) {
+        let interval = cfg.check_interval_hours.max(1) * 3600;
+        if !checking && (last_check == 0 || now.saturating_sub(last_check) >= interval) {
+            let mut s = state();
             s.checking = true;
-            let cfg = s.config.clone();
             drop(s);
-            spawn_check(cfg);
-            s = state();
+            spawn_check(cfg.clone());
         }
         // console notification once
-        if let Some(info) = s.info.clone() {
-            if info.available && !s.notified_console {
-                api.logger().info(host, &format!(
-                    "OverloadCore update available: {} (current {}). Use /overload update check",
-                    info.latest, CURRENT_VERSION
-                ));
-                s.notified_console = true;
+        if let Some(info) = info {
+            if info.available && !notified {
+                let mut s = state();
+                if !s.notified_console {
+                    api.logger().info(host, &format!(
+                        "OverloadCore update available: {} (current {}). Use /overload update check",
+                        info.latest, CURRENT_VERSION
+                    ));
+                    s.notified_console = true;
+                }
+                drop(s);
             }
         }
-        // pending admin notifications
-        process_pending(host, api, &s.config);
+        process_pending(host, api, &cfg);
     }
 }
 
@@ -231,13 +234,19 @@ fn artifact_filename() -> &'static str {
 // --- commands ---
 pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(ModCommand::new("overload update [action:word]"));
-    event.commands.push(ModCommand::new("overload update check").alias("overload check-update"));
+    event.commands.push(ModCommand::new("overload update check"));
 }
 
 pub fn run_mod_command(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut RunModCommandEvent<'_>) -> Flow {
     let Some(root) = event.command.literals.first() else { return Flow::Continue; };
     if root.to_ascii_lowercase() != "overload" { return Flow::Continue; }
-    let action = event.command.literals.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "update".into());
+    let second = event.command.literals.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "update".into());
+    if !matches!(second.as_str(), "update" | "check" | "check-update" | "apply" | "pregen") {
+        // not our subcommand (e.g. pregen) -> let other handlers try
+        if second != "update" { return Flow::Continue; }
+    }
+    if second == "pregen" { return Flow::Continue; }
+    let action = second.clone();
     let sub = event.command.literals.get(2).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
     let action = if action == "update" {
         if sub == "check" { "check" } else { "apply" }
