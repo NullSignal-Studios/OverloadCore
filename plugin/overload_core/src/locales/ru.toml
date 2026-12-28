@@ -31,3 +31,17 @@ restart_hint = "Перезапустите сервер, чтобы примен
 [locale]
 changed = "Язык установлен: {code}."
 invalid = "Неизвестный язык: {code}. Доступны: en, ru."
+
+[pregen]
+started = "преген запущен: {total} чанков"
+paused = "преген приостановлен"
+resumed = "преген возобновлён"
+cancelled = "преген отменён"
+status = "преген: {status} {done}/{total} ({pct:.1}%)"
+none = "нет активной задачи прегена"
+usage = "Использование: /pregen start|pause|resume|cancel|status"
+permission = "Недостаточно прав: overload.admin.pregen"
+
+[map]
+backfill_started = "очередь бэкфилла карты поставлена"
+backfill_none = "нет чанков для бэкфилла"

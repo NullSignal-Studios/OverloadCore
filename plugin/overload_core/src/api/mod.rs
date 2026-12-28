@@ -34,7 +34,7 @@ pub use sessions::{AuthStatus, PlayerSession, SessionRegistry};
 #[allow(unused_imports)]
 pub use storage::{
     AuctionError, AuctionListing, AuctionPurchase, AuditEntry, AuthUser, Database, EcoTopEntry,
-    EconomyError, LastPosition, PermGroup, PermNode, StorageError, uuid_key,
+    EconomyError, LastPosition, PermGroup, PermNode, PregenTask, StorageError, uuid_key,
 };
 
 pub use crate::core::event_bus::{BlockReason, CoreEvent};

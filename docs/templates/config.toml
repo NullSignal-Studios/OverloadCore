@@ -150,6 +150,7 @@ show_players = true
 hide_unauthenticated = true
 default_zoom = 1
 tile_storage = "sqlite"
+backfill_batch_size = 8
 
 [map.web]
 enabled = true
@@ -186,3 +187,10 @@ repo = "djaleeecx/OverloadCore"
 channel = "stable"
 check_interval_hours = 12
 notify_admins_on_join = true
+
+[pregen]
+enabled = true
+max_chunks_per_tick = 4
+pause_tps_threshold = 15.0
+pause_if_players_online = false
+shape_default = "square"

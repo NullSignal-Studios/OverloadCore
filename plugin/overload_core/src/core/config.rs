@@ -35,6 +35,7 @@ pub struct OverloadConfig {
     pub chat_translate: ChatTranslateConfig,
     pub ai_api: AiApiConfig,
     pub updates: UpdatesConfig,
+    pub pregen: PregenConfig,
 }
 
 impl Default for OverloadConfig {
@@ -58,6 +59,7 @@ impl Default for OverloadConfig {
             chat_translate: ChatTranslateConfig::default(),
             ai_api: AiApiConfig::default(),
             updates: UpdatesConfig::default(),
+            pregen: PregenConfig::default(),
         }
     }
 }
@@ -80,6 +82,8 @@ pub struct MapConfig {
     pub default_zoom: u8,
     /// Tile persistence backend; `"sqlite"` stores tiles in `map_tiles`.
     pub tile_storage: String,
+    /// Batch size for `/map backfill` (existing chunks per pass).
+    pub backfill_batch_size: usize,
     /// Built-in read-only web map server (independent from `ai_api`).
     pub web: MapWebConfig,
 }
@@ -94,6 +98,7 @@ impl Default for MapConfig {
             hide_unauthenticated: true,
             default_zoom: 1,
             tile_storage: "sqlite".into(),
+            backfill_batch_size: 8,
             web: MapWebConfig::default(),
         }
     }
@@ -896,6 +901,28 @@ impl Default for UpdatesConfig {
             channel: "stable".into(),
             check_interval_hours: 12,
             notify_admins_on_join: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PregenConfig {
+    pub enabled: bool,
+    pub max_chunks_per_tick: usize,
+    pub pause_tps_threshold: f64,
+    pub pause_if_players_online: bool,
+    pub shape_default: String,
+}
+
+impl Default for PregenConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_chunks_per_tick: 4,
+            pause_tps_threshold: 15.0,
+            pause_if_players_online: false,
+            shape_default: "square".into(),
         }
     }
 }

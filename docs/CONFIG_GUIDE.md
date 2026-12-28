@@ -275,3 +275,8 @@ public_url = ""
 - `[updates]`: `check_enabled`, `repo`, `channel` (`stable`/`prerelease`), `check_interval_hours`,
   `notify_admins_on_join`. Async GitHub Releases check; on a new version the console gets one notice,
   admins with `overload.admin.update` are notified on join, `/api/v1/status` reports `update_available`.
+## [pregen] (v1.1.0)
+
+- enabled (default true), max_chunks_per_tick (4), pause_tps_threshold (15.0),
+  pause_if_players_online (false), shape_default ("square").
+- Task persisted in pregen_task (SQLite); restored on restart.

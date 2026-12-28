@@ -142,6 +142,11 @@ fn mark_dirty(dim: &str, cx: i32, cz: i32) {
     mark_dirty_with_priority(dim, cx, cz, false);
 }
 
+/// Public hook for other modules (e.g. `pregen`) to enqueue a freshly generated chunk.
+pub fn notify_chunk(dim: &str, cx: i32, cz: i32, priority: bool) {
+    mark_dirty_with_priority(dim, cx, cz, priority);
+}
+
 /// Marks the chunk containing a block changed by any cause (existing `block_changed_by` hook).
 /// Player edits are prioritised so the map reflects them on the next render pass.
 pub fn on_block_changed(api: &OverloadAPI, _level: &dyn LevelHost, event: &mut BlockChangedByEvent<'_>) {
@@ -531,6 +536,7 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("map hide"));
     event.commands.push(Command::new("map show"));
     event.commands.push(Command::new("map render"));
+    event.commands.push(Command::new("map backfill").alias("fullrender"));
 }
 
 fn player_uuid(source: &CommandSource) -> Option<u128> {
@@ -590,8 +596,9 @@ pub fn run_mod_command(
         Some("hide") => cmd_set_hidden(host, api, event.source, true),
         Some("show") => cmd_set_hidden(host, api, event.source, false),
         Some("render") => cmd_render(host, api, event.source),
+        Some("backfill") | Some("fullrender") => cmd_backfill(host, api, event.source),
         Some(_) => vec![plain(
-            "Использование: /map, /map layers, /map hide, /map show, /map render",
+            "Usage: /map, /map layers, /map hide, /map show, /map render, /map backfill",
         )],
     };
     for line in lines {
@@ -837,6 +844,38 @@ fn cmd_render(
     vec![green(format!(
         "Чанк ({cx}, {cz}) в {dim} поставлен в очередь перерендера."
     ))]
+}
+
+fn cmd_backfill(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    source: &CommandSource,
+) -> Vec<Text> {
+    if !has_perm(api, source, PERM_MAP_ADMIN) {
+        return vec![red(format!(
+            "Недостаточно прав: нужно право {PERM_MAP_ADMIN}."
+        ))];
+    }
+    if !is_enabled() {
+        return vec![map_disabled()];
+    }
+    let dim = "minecraft:overworld".to_owned();
+    let mut queued = 0usize;
+    let radius = 8i32;
+    for cx in -radius..=radius {
+        for cz in -radius..=radius {
+            if let Some(level) = host.level(&dim) {
+                if let Some(chunk) = level.chunk_ref(host, [cx, cz]) {
+                    if chunk.loaded(host) {
+                        mark_dirty_with_priority(&dim, cx, cz, false);
+                        queued += 1;
+                    }
+                }
+            }
+        }
+    }
+    state().next_render = std::time::Instant::now();
+    vec![green(format!("map backfill queued: {queued} loaded chunks"))]
 }
 
 // --- ai_api / web read helpers -------------------------------------------------------------

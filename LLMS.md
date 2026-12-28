@@ -12,9 +12,9 @@ Argon2id, std-only HTTP (`ai_api`, `map.web`), Python stdlib MCP bridge.
 
 ## Facts that must not be confused
 
-- The registry has **17 modules**: `auth`, `perms`, `economy`, `essentials`, `locale`, `protect`,
+- The registry has **18 modules**: `auth`, `perms`, `economy`, `essentials`, `locale`, `protect`,
   `display`, `menus`, `shop`, `auction`, `map`, `chat_filter`, `chat_translate`, `ai_api`, `antibot`,
-  `antigrief`, `updates` (15 base + `map` + `locale` + `updates`). Do not add invented modules;
+  `antigrief`, `updates`, `pregen` (16 base + `map` + `locale` + `updates` + `pregen`). Do not add invented modules;
   `core` is not a module, it is core/SDK.
 - There is exactly **one `impl Hooks`** in `plugin/overload_core/src/lib.rs`; it routes Horizon hooks
   into `src/core/` and `src/modules/`.
@@ -46,7 +46,7 @@ Argon2id, std-only HTTP (`ai_api`, `map.web`), Python stdlib MCP bridge.
 | `src/sdk.rs` | Public SDK facade `overload_core::sdk` (`API_VERSION = "1.0"`, `OverloadAPI`, `MapMarker`, `MapRegion`, `CoreEvent`, `EconomyError`, `OverloadModule`, `OverloadConfig`, text) |
 | `src/core/` | Config `config/overload_core/config.toml`, module registry (`OverloadModule`), internal event bus, runtime |
 | `src/api/` | Internal facade `OverloadAPI`: sessions, auth status, anti-bot/anti-spam checks, logger, SQLite storage (`storage`/`init_storage`/`events`/`sessions`/`checks`/`permissions`/`logger` and `auction_*` are `pub(crate)`) |
-| `src/modules/<name>/` | 17 modules; `map/web.rs` + `map/web_index.html` for the web map |
+| `src/modules/<name>/` | 18 modules; `map/web.rs` + `map/web_index.html` for the web map |
 | `src/modules/locale/` | Personal UI/system locale (`/locale`, alias `/language`), stored in `player_locale` |
 | `src/modules/updates/` | GitHub Releases checker (`[updates]`) and safe one-command updater (`/overload update`) |
 | `docs/examples/addon_template.rs` | Addon skeleton (version check, command with `has_permission`, `CoreEvent` subscription, map marker/region, economy in cents); `sdk` contract covered by `sdk::tests` |

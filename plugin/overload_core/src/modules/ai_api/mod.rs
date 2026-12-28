@@ -1459,7 +1459,8 @@ fn handle_status(host: &mut dyn ServerHost, api: &OverloadAPI) -> Result<Value, 
         "mspt": (mspt * 1000.0).round() / 1000.0,
         "online": players.len(),
         "players": players,
-        "update_available": crate::modules::updates::update_available()
+        "update_available": crate::modules::updates::update_available(),
+        "pregen": crate::modules::pregen::status_value()
     }))
 }
 

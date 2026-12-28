@@ -422,6 +422,18 @@ fn auction_fetch(conn: &Connection, id: i64) -> Result<Option<AuctionListing>, r
         .optional()
 }
 
+#[derive(Clone, Debug)]
+pub struct PregenTask {
+    pub status: String,
+    pub shape: String,
+    pub radius: i64,
+    pub center_cx: i32,
+    pub center_cz: i32,
+    pub dimension: String,
+    pub index: i64,
+    pub total: i64,
+}
+
 /// A thread-safe SQLite database in the mod's own data folder.
 pub struct Database {
     conn: Mutex<Connection>,
@@ -548,6 +560,19 @@ impl Database {
                  player_uuid TEXT PRIMARY KEY NOT NULL,
                  lang        TEXT NOT NULL,
                  updated_at  INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS pregen_task (
+                 id            INTEGER PRIMARY KEY,
+                 status        TEXT NOT NULL,
+                 shape         TEXT NOT NULL,
+                 radius        INTEGER NOT NULL,
+                 center_cx     INTEGER NOT NULL,
+                 center_cz     INTEGER NOT NULL,
+                 dimension     TEXT NOT NULL,
+                 index_pos     INTEGER NOT NULL,
+                 total         INTEGER NOT NULL,
+                 started_at    INTEGER NOT NULL,
+                 updated_at    INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS auction_listings (
                  id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -857,6 +882,9 @@ impl Database {
             "overload.chat.lang",
             "overload.map.use",
             "overload.map.privacy",
+            "overload.admin.pregen",
+            "overload.admin.update",
+            "overload.locale.use",
         ];
         for node in DEFAULT_NODES {
             tx.execute(
@@ -1197,6 +1225,50 @@ impl Database {
             params![uuid_key(uuid), lang, unix_now()],
         )
         .map_err(|e| db_error("write player_locale", e))?;
+        Ok(())
+    }
+
+    // --- pregen task persistence ---
+    pub fn pregen_save(&self, status: &str, shape: &str, radius: i64, cx: i32, cz: i32,
+                       dim: &str, index: i64, total: i64) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO pregen_task (id, status, shape, radius, center_cx, center_cz, dimension, index_pos, total, started_at, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+             ON CONFLICT(id) DO UPDATE SET status=excluded.status, shape=excluded.shape, radius=excluded.radius,
+               center_cx=excluded.center_cx, center_cz=excluded.center_cz, dimension=excluded.dimension,
+               index_pos=excluded.index_pos, total=excluded.total, updated_at=excluded.updated_at",
+            params![status, shape, radius, cx, cz, dim, index, total, unix_now()],
+        )
+        .map_err(|e| db_error("write pregen_task", e))?;
+        Ok(())
+    }
+
+    pub fn pregen_load(&self) -> Result<Option<PregenTask>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT status, shape, radius, center_cx, center_cz, dimension, index_pos, total
+             FROM pregen_task WHERE id = 1",
+            [],
+            |row| Ok(PregenTask {
+                status: row.get(0)?,
+                shape: row.get(1)?,
+                radius: row.get(2)?,
+                center_cx: row.get(3)?,
+                center_cz: row.get(4)?,
+                dimension: row.get(5)?,
+                index: row.get(6)?,
+                total: row.get(7)?,
+            }),
+        )
+        .optional()
+        .map_err(|e| db_error("read pregen_task", e))
+    }
+
+    pub fn pregen_clear(&self) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM pregen_task WHERE id = 1", [])
+            .map_err(|e| db_error("clear pregen_task", e))?;
         Ok(())
     }
 

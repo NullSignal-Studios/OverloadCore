@@ -14,6 +14,7 @@ pub mod locale;
 pub mod map;
 pub mod menus;
 pub mod perms;
+pub mod pregen;
 pub mod protect;
 pub mod shop;
 pub mod updates;

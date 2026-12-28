@@ -3,6 +3,27 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.1.0] — 2026-12-28
+
+Minor release: world pre-generation module and map backfill/hillshading.
+
+### Added
+
+- **`pregen` module**: spiral chunk traversal (`square`/`circle`), tick budget (`max_chunks_per_tick`),
+  auto-pause on low TPS / online players, SQLite persistence of task/progress, commands
+  `/pregen start|pause|resume|cancel|status`, permission `overload.admin.pregen`, map notification on
+  generated chunks, status in `/api/v1/status` and `/api/v1/schema`.
+- **Map backfill**: `/map backfill` (alias `/map fullrender`) enqueues already-loaded chunks (low
+  priority) without force-loading; priority order player/spawn > pregen > backfill.
+- **Map persistence**: rendered tiles already persisted in `map_tiles`; backfill reuses them.
+- `backfill_batch_size` in `[map]`; `[pregen]` config section.
+- Locale strings for `pregen` and `map` in `src/locales/en.toml` and `ru.toml`.
+
+### Changed
+
+- Package version `1.0.1` → `1.1.0`.
+- Module count 18 (added `pregen`).
+
 ## [1.0.1] — 2026-12-28
 
 Patch release: bilingual localization, update checker and safe one-command updater.

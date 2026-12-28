@@ -42,6 +42,7 @@ A disabled module starts no threads and creates no lazy files/tables.
 | `antigrief` | Rate limits for chat/commands/packets/clicks | (none) |
 | `locale` | Personal UI/system locale preference (EN/RU) | `/locale`, `/language` |
 | `updates` | GitHub Releases checker + safe one-command updater | `/overload update check`, `/overload update` |
+| `pregen` | Spiral world pre-generation, tick budget, auto-pause | `/pregen start`, `/pregen pause/resume/cancel/status` |
 
 See [docs/COMMANDS_AND_PERMS.md](docs/COMMANDS_AND_PERMS.md) for the full list.
 

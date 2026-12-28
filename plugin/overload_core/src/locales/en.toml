@@ -31,3 +31,17 @@ restart_hint = "Restart the server to apply the pending update."
 [locale]
 changed = "Locale set to {code}."
 invalid = "Unknown locale: {code}. Available: en, ru."
+
+[pregen]
+started = "pregen started: {total} chunks"
+paused = "pregen paused"
+resumed = "pregen resumed"
+cancelled = "pregen cancelled"
+status = "pregen: {status} {done}/{total} ({pct:.1}%)"
+none = "no active pregen task"
+usage = "Usage: /pregen start|pause|resume|cancel|status"
+permission = "Permission denied: overload.admin.pregen"
+
+[map]
+backfill_started = "map backfill queued"
+backfill_none = "no chunks to backfill"

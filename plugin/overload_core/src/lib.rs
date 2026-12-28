@@ -46,6 +46,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::economy::ECONOMY,
             &crate::modules::essentials::ESSENTIALS,
             &crate::modules::locale::LOCALE,
+            &crate::modules::pregen::PREGEN,
             &crate::modules::protect::PROTECT,
             &crate::modules::chat_filter::CHAT_FILTER,
             &crate::modules::chat_translate::CHAT_TRANSLATE,
@@ -214,6 +215,7 @@ impl Hooks for OverloadCore {
         crate::modules::economy::register_commands(event);
         crate::modules::essentials::register_commands(event);
         crate::modules::locale::register_commands(event);
+        crate::modules::pregen::register_commands(event);
         crate::modules::protect::register_commands(event);
         crate::modules::display::register_commands(event);
         crate::modules::menus::register_commands(event);
@@ -299,6 +301,10 @@ impl Hooks for OverloadCore {
             return flow;
         }
         let flow = crate::modules::updates::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        let flow = crate::modules::pregen::run_mod_command(host, rt.api(), event);
         if !matches!(flow, Flow::Continue) {
             return flow;
         }

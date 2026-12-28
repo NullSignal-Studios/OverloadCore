@@ -144,3 +144,8 @@ missing scope → `403`. The web map (`map.web`) has no auth: only `GET`/`HEAD` 
 # Check effective permission
 /perm check Helper overload.protect.rollback
 ```
+## v1.1.0 additions
+
+- /pregen start <radius> [square|circle] [dim] - start spiral pre-generation (node overload.admin.pregen).
+- /pregen pause / esume / cancel / status - control and inspect progress (%, chunks/s, ETA).
+- /map backfill (alias /map fullrender) - enqueue already-loaded chunks for rendering (low priority).
