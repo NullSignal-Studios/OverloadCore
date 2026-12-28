@@ -71,6 +71,15 @@
   `Database::auction_buy` (`BEGIN IMMEDIATE`: status active, не свой лот, списание/начисление с
   налогом, `sold`, две `eco_transactions`), выдача предмета в `host.transaction`; истечение раз в
   5 с, возврат через `returned`, оффлайн-уведомление продавца (`seller_notified`).
+- `src/modules/map/` — лёгкая 2D-карта: `map_tiles` (`dim,cx,cz,version,updated_at,colors,heights`)
+  и `map_hidden` создаются лениво (`Database::ensure_map_tables`) только при `map.enabled=true`;
+  рендер только загруженных чанков (`chunk.loaded`, `chunk.heightmap(WorldSurface)`, `block_state`,
+  `BlockStates::{is_air,is_solid_render,map_color,map_color_rgba}`), грязная очередь из
+  `block_changed_by` и новых чанков игроков, приоритет ненатуральным изменениям; `on_tick` раз в
+  `render_interval_ms` до `max_chunks_per_tick`; `OverloadAPI::{register,remove}_map_marker/region` +
+  `map_markers()/map_regions()`, автопубликация `spawn`/варпов (`sync_essential_overlays` вызывается
+  из `essentials` после `/setspawn`/`/setwarp`/`/delwarp`), команды `/map [layers|hide|show|render]`
+  (`overload.map.use|privacy|admin`), read-эндпоинты `/api/v1/map/{meta,overlays,tile}`.
 - `src/modules/chat_filter/` — настраиваемый фильтр чата (`[chat_filter]`: `mask`/`block`/`log_only`,
   `bypass_permission`, `blocked_words`, `mask_char`); нормализация (регистр, `ё→е`, leet-замены,
   схлопывание повторов, префиксное совпадение); `audit_log` `chat_filter` + лог; вызывается из

@@ -49,6 +49,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::menus::MENUS,
             &crate::modules::shop::SHOP,
             &crate::modules::auction::AUCTION,
+            &crate::modules::map::MAP,
             &crate::modules::ai_api::AI_API,
             &crate::modules::antibot::ANTIBOT,
             &crate::modules::antigrief::ANTIGRIEF,
@@ -212,6 +213,7 @@ impl Hooks for OverloadCore {
         crate::modules::menus::register_commands(event);
         crate::modules::shop::register_commands(event);
         crate::modules::auction::register_commands(event);
+        crate::modules::map::register_commands(event);
         crate::modules::chat_translate::register_commands(event);
     }
 
@@ -282,6 +284,10 @@ impl Hooks for OverloadCore {
             return flow;
         }
         let flow = crate::modules::auction::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        let flow = crate::modules::map::run_mod_command(host, rt.api(), event);
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
@@ -430,6 +436,7 @@ impl Hooks for OverloadCore {
     fn block_changed_by(&self, level: &dyn LevelHost, event: &mut BlockChangedByEvent<'_>) {
         if let Some(rt) = runtime() {
             crate::modules::protect::on_block_changed(rt.api(), level, event);
+            crate::modules::map::on_block_changed(rt.api(), level, event);
         }
     }
 

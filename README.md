@@ -1,13 +1,14 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и четырнадцать модулей: `auth` (регистрация/вход), `perms` (группы и права),
+Ядро с реестром модулей и пятнадцать модулей: `auth` (регистрация/вход), `perms` (группы и права),
 `economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
 `protect` (асинхронный блок-лог, поиск, откат и восстановление), `display` (Tab, sidebar и
 интерактивный чат), `menus` (виртуальные GUI-меню и `/menu`), `shop` (серверный магазин `/shop`),
-`auction` (аукцион игроков `/ah`), `chat_filter` (настраиваемый фильтр чата), `chat_translate`
-(опциональный переводчик сообщений и `/lang`), `ai_api` (локальный Control Plane и MCP stdio-мост),
-`antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
+`auction` (аукцион игроков `/ah`), `map` (2D-карта мира и API оверлеев), `chat_filter`
+(настраиваемый фильтр чата), `chat_translate` (опциональный переводчик сообщений и `/lang`),
+`ai_api` (локальный Control Plane и MCP stdio-мост), `antibot` (лимиты подключений) и `antigrief`
+(антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -317,6 +318,45 @@
   count диапазоном 1..99 (стак игрока всегда в этих пределах), а иконка лота показывает исходный
   count; кастомные GUI-модели/анимации не используются, только ванильные слоты, custom_name и lore.
 
+### `map` — лёгкая 2D-карта мира и API оверлеев
+- **Секция `[map]`:** `enabled = true`, `render_interval_ms = 2000`, `max_chunks_per_tick = 2`,
+  `show_players = true`, `hide_unauthenticated = true`, `default_zoom = 1`, `tile_storage = "sqlite"`.
+  Ленивость: при `enabled = false` таблицы `map_tiles`/`map_hidden` не создаются, фоновый рендер и
+  снимки игроков не запускаются; при включённом модуле таблицы создаются через
+  `Database::ensure_map_tables()` (вне общей миграции `Database::open`).
+- **Тайлы и рендер:** таблица `map_tiles` (`dim, cx, cz, version, updated_at, colors BLOB 16x16 RGBA,
+  heights BLOB 16xi16`) с ключом `(dim, cx, cz)`; `version` инкрементируется при каждом перерендере
+  (`1` для нового тайла). Рендер читает только **загруженные** чанки: `level.chunk_ref` +
+  `chunk.loaded` (без принудительной прогрузки), `chunk.heightmap(Heightmap::WorldSurface)` даёт
+  верхнюю колонку, затем `block_state` + `BlockStates::{is_air, is_solid_render, map_color,
+  map_color_rgba}` находят верхний твёрдый блок (скан до 24 блоков вниз, fallback на первый не-воздушный
+  с цветом) и пишут цвет/высоту; высоты дают лёгкое затенение рельефа (±8%/±12% к востоку/югу).
+- **Грязная очередь:** `on_block_changed` (существующий хук `protect`) помечает чанк изменённого блока;
+  изменения игрока/команды/взрыва/жидкости/поршня/мода и появление игрока в новом чанке идут в
+  приоритет (`push_front`), природные изменения (`Natural`/`Unknown`) — в хвост; размер очереди ограничен
+  4096. `on_tick` раз в `render_interval_ms` (не чаще 100 мс) пересчитывает не более
+  `max_chunks_per_tick` чанков; выгруженные чанки пропускаются (без загрузки).
+- **API оверлеев в `OverloadAPI`:** `register_map_marker(MapMarker)` / `remove_map_marker(id)` и
+  `register_map_region(MapRegion)` / `remove_map_region(id)`, чтение снимков `map_markers()` /
+  `map_regions()`. `MapMarker`: `id, layer, dim, x, y, z, label, color, icon`. `MapRegion`: `id, layer,
+  dim, name, chunks [[cx,cz]], polygon [[x,z]], fill_color, border_color, meta`. Реестр в памяти —
+  будущие модули кланов/стран/приватов регистрируют свои слои при включении.
+- **Автопубликация `essentials`:** `spawn` → маркер `id="spawn"`, слой `system` (`#FFB300`, иконка
+  `spawn`); каждый варп → `id="warp:<name>"`, слой `warps` (`#38BDF8`, иконка `warp`). Синхронизация
+  идёт при включении карты, в каждом проходе рендера и сразу после успешных `/setspawn`, `/setwarp`,
+  `/delwarp` (маркер переносится/удаляется вместе с записью).
+- **Команды и права:** `/map` (`overload.map.use`) — текущий чанк `(cx, cz)`, координаты, статус карты
+  (тайлы/очередь/скрыт ли игрок), ближайшие маркеры и регионы; `/map layers` — активные слои с числом
+  маркеров/регионов; `/map hide` / `/map show` (`overload.map.privacy`) — скрыть/показать себя на
+  карте (SQLite `map_hidden`, сохраняется после перезахода); `/map render` (`overload.map.admin`) —
+  приоритетно поставить текущий чанк в очередь перерендера и запустить проход на следующем тике.
+  Ноды `use` и `privacy` выданы группе `default`.
+- **Ограничения 26.4.1:** прямого чтения незагруженных чанков без форсирования нет — индексируются
+  только загруженные чанки (и только вокруг активных игроков/по изменениям), поэтому удалённые
+  незагруженные области появляются на карте по мере прогрузки; рендер идёт в серверном тике с
+  бюджетом (без отдельного потока), поэтому не роняет TPS; `tile_storage` поддерживает только
+  `"sqlite"`; реестр оверлеев не персистентный (хранится в памяти процесса).
+
 ### `chat_filter` — настраиваемый фильтр чата
 - **Секция `[chat_filter]`:** `enabled = true`, `mode = "mask"` (`mask` — замена совпавшего слова
   на `mask_char`, `block` — отмена отправки с сообщением игроку, `log_only` — только запись в
@@ -371,11 +411,17 @@
     `config.toml`), `GET /api/v1/status` (версия, аптайм, включённые модули, TPS, онлайн-игроки с
     `name`/`uuid`/`dimension`), `GET /api/v1/players/<name>` (UUID, группа, префикс, `balance_cents`,
     `balance` через `OverloadAPI::format_balance`, последняя позиция, дома, последнее время входа),
-    `GET /api/v1/config` (все секции, включая `menus`, `shop`, `auction`; `ai_api.tokens[*].token`
-    маскируются как `***`), `GET /api/v1/auction/listings?status=active|sold|cancelled|expired|all&u=&limit=`
+    `GET /api/v1/config` (все секции, включая `menus`, `shop`, `auction`, `map`, `chat_filter`,
+    `chat_translate`; `ai_api.tokens[*].token` и `chat_translate.api_key` маскируются как `***`),
+    `GET /api/v1/auction/listings?status=active|sold|cancelled|expired|all&u=&limit=`
     (read-only лоты `auction_listings`, по умолчанию активные и не истёкшие; `u` — ник или UUID
     продавца; `price` форматируется через `format_balance`, плюс `price_cents`, `tax_cents`,
-    `net_cents`, `buyer_*`, `returned`, `seller_notified`);
+    `net_cents`, `buyer_*`, `returned`, `seller_notified`),
+    `GET /api/v1/map/meta` (настройки `[map]`, измерения, слои с числом маркеров/регионов, очередь
+    и число отрендеренных тайлов), `GET /api/v1/map/overlays?dim=&layer=` (маркеры, регионы и
+    видимые позиции игроков по правилам `show_players`/`hide_unauthenticated`/`/map hide`),
+    `GET /api/v1/map/tile?dim=&cx=&cz=` (данные тайла: `version`, `updated_at`, `colors_hex` 16x16
+    RGBA, `heights` 256×i16);
   - `investigate`: `GET /api/v1/logs/protect?u=&since=&r=&x=&y=&z=&dim=&limit=`,
     `GET /api/v1/logs/economy?u=&since=&limit=`,
     `GET /api/v1/investigate?u=&since=&limit=` (профиль + `co_logs` + `eco_transactions` + общая
@@ -452,6 +498,7 @@ OverloadCore/
 │           ├── shop/             mod.rs (GUI категорий/сделки, /shop reload), catalog.rs (shop.toml),
 │           │                     craft_guard.rs (анти-арбитраж по нативным рецептам), default_shop.toml
 │           ├── auction/mod.rs    auction_listings, /ah, /ah sell, /ah cancel, налог и истечение
+│           ├── map/mod.rs        2D-тайлы map_tiles, грязная очередь, API оверлеев, /map, ai_api
 │           ├── chat_filter/mod.rs настраиваемый фильтр чата (mask/block/log_only, обход по праву)
 │           ├── chat_translate/   Translator trait, /lang, SQLite chat_lang, кэш, метки, async-пайплайн
 │           ├── ai_api/mod.rs     локальный HTTP Control Plane /api/v1 и очередь серверных задач
@@ -602,6 +649,15 @@ listing_duration_hours = 48
 tax_percent = 5.0               # комиссия с продавца, 0..100
 min_price = 1.0
 max_price = 1000000.0
+
+[map]
+enabled = true
+render_interval_ms = 2000       # не чаще одного прохода рендера в этот интервал
+max_chunks_per_tick = 2         # сколько грязных чанков пересчитывать за проход
+show_players = true             # позиции игроков в /api/v1/map/overlays
+hide_unauthenticated = true     # не показывать неавторизованных игроков
+default_zoom = 1                # 1 = 16x16 блоков на тайл
+tile_storage = "sqlite"         # таблица map_tiles (создаётся лениво)
 
 [chat_filter]
 enabled = true
@@ -919,7 +975,24 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
 - `ai_api` (Sprint 8): слушал только `127.0.0.1:8787`; попытка `bind = "0.0.0.0:8787"` отклонена
   (`not loopback`), порт не открыт; `/schema` и `/config` содержат `chat_filter` и `chat_translate`,
   `chat_translate.api_key` в ответе `***`, реальный ключ на диске сохраняется при PATCH `***` и
-  очищается явным `""`; без токена `401`, read-токен на PATCH — `403`, `POST /config` — `405`.
+  очищается явным `""`; без токена `401`, read-токен на PATCH — `403`, `POST /config` — `405`;
+- `map` (Sprint 9): при `[map] enabled = true` таблицы `map_tiles`/`map_hidden` созданы, при
+  `enabled = false` (после `DROP TABLE` и перезапуска) не создаются и лишних файлов/потоков нет;
+  тайл чанка `(5, -3)` (`minecraft:overworld`) отрендерен (1024 байта RGBA, 512 байт высот);
+  `/setblock 90 150 -44 stone` → `version 5 → 6`, `/setblock ... air` → `7`, `/map render` → `8`;
+  `/map` показал чанк `(5, -3)`, координаты, `2D-карта: включена • тайлов: N • в очереди: M`,
+  ближайшие маркеры и регион; `/map layers` — `system` (1 маркер), `warps` (1), тестовый регистр
+  `clans` (0 маркеров, 1 регион `Тестовый клан`, `chunks [[5,-3],[6,-3]]`, meta); `/setspawn` и
+  `/setwarp maptest` → `/tp` → повторный `/setwarp maptest` → `/delwarp maptest` обновляли/удаляли
+  маркеры `spawn [system]` и `warp:maptest [warps]` в `/api/v1/map/overlays`; `/map hide` записал
+  `map_hidden.hidden = 1` и убрал `NoPerms` из `players`, `/map show` вернул; `/map render` от
+  `NoPerms` — отказ `overload.map.admin`; `GET /api/v1/map/meta` — 200 (settings, dimensions,
+  layers, `tiles.total`), `/api/v1/map/overlays?dim=overworld&layer=warps|clans` — 200 (маркеры/
+  регионы/игроки), `/api/v1/map/tile?dim=minecraft:overworld&cx=5&cz=-3` — 200 (`version`,
+  `colors_hex` len 2048, `heights` len 256), отсутствующий тайл — `404`, кривые параметры — `400`,
+  без токена — `401`, токен без `read` — `403`, `POST /map/meta` — `405`; unit-тест
+  `overlay_api_registers_updates_and_removes_markers_and_regions` проверяет
+  `register/remove_map_marker/region` и чтение через API.
 
 ## Git и GitHub
 

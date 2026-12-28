@@ -626,6 +626,26 @@ fn route_request(
             require_scope(token, SCOPE_READ)?;
             auction_listings(query, config)
         }
+        ("GET", "/api/v1/map/meta") => {
+            require_scope(token, SCOPE_READ)?;
+            let api = runtime_api()?;
+            Ok(crate::modules::map::api_meta_json(api))
+        }
+        ("GET", "/api/v1/map/overlays") => {
+            require_scope(token, SCOPE_READ)?;
+            let api = runtime_api()?;
+            let dim = query_value(query, "dim").map(normalize_map_dim);
+            let layer = query_value(query, "layer").map(str::to_owned);
+            Ok(crate::modules::map::api_overlays_json(
+                api,
+                dim.as_deref(),
+                layer.as_deref(),
+            ))
+        }
+        ("GET", "/api/v1/map/tile") => {
+            require_scope(token, SCOPE_READ)?;
+            map_tile_query(query)
+        }
         ("GET", "/api/v1/investigate") => {
             require_scope(token, SCOPE_INVESTIGATE)?;
             investigate(query, config)
@@ -664,6 +684,9 @@ fn route_request(
                     | "/api/v1/logs/protect"
                     | "/api/v1/logs/economy"
                     | "/api/v1/auction/listings"
+                    | "/api/v1/map/meta"
+                    | "/api/v1/map/overlays"
+                    | "/api/v1/map/tile"
                     | "/api/v1/investigate"
             ) || path.starts_with("/api/v1/players/")
                 || path.starts_with("/api/v1/tools/")
@@ -779,6 +802,9 @@ fn schema_json() -> Value {
             { "method": "GET", "path": "/api/v1/logs/protect", "scope": SCOPE_INVESTIGATE, "query": ["u", "since", "r", "x", "y", "z", "dim", "limit"], "description": "Query co_logs; since is 30s/10m/1h/2d/1w" },
             { "method": "GET", "path": "/api/v1/logs/economy", "scope": SCOPE_INVESTIGATE, "query": ["u", "since", "limit"], "description": "Query eco_transactions" },
             { "method": "GET", "path": "/api/v1/auction/listings", "scope": SCOPE_READ, "query": ["status", "u", "limit"], "description": "Read-only auction_listings (status active|sold|cancelled|expired|all, default active; u = seller name or uuid)" },
+            { "method": "GET", "path": "/api/v1/map/meta", "scope": SCOPE_READ, "description": "2D map settings, dimensions, overlay layers (markers/regions per layer), dirty queue and rendered tile counts" },
+            { "method": "GET", "path": "/api/v1/map/overlays", "scope": SCOPE_READ, "query": ["dim", "layer"], "description": "Map markers, regions and visible player positions (show_players/hide_unauthenticated/hidden respected), optionally filtered by dim and layer" },
+            { "method": "GET", "path": "/api/v1/map/tile", "scope": SCOPE_READ, "query": ["dim", "cx", "cz"], "description": "2D map tile data: 16x16 RGBA colors_hex (x fastest), heights i16, version and updated_at" },
             { "method": "GET", "path": "/api/v1/investigate", "scope": SCOPE_INVESTIGATE, "query": ["u", "since", "limit"], "description": "Profile + co_logs + eco_transactions with a merged chronological timeline" },
             { "method": "PATCH", "path": "/api/v1/config", "scope": SCOPE_CONFIG, "description": "Validate a JSON section/key patch, save config.toml (ai_api tokens preserved), hot-reload modules", "body": "JSON object keyed by config sections" },
             { "method": "POST", "path": "/api/v1/tools/<tool_name>", "scope": SCOPE_ACTIONS, "description": "Invoke a plugin tool with JSON arguments" }
@@ -831,11 +857,12 @@ fn schema_json() -> Value {
             }
         },
         "config": config,
-        "config_sections": ["auth", "antibot", "antigrief", "perms", "essentials", "protect", "display", "economy", "menus", "shop", "auction", "chat_filter", "chat_translate", "ai_api"],
+        "config_sections": ["auth", "antibot", "antigrief", "perms", "essentials", "protect", "display", "economy", "menus", "shop", "auction", "map", "chat_filter", "chat_translate", "ai_api"],
         "config_notes": {
             "ai_api": "read-only via API; token values are always masked and preserved on PATCH",
             "chat_filter": "blocked_words and matching settings are returned as configured; bypass_permission is a permission node",
             "chat_translate": "api_key is masked as *** in GET /config and preserved on PATCH unless explicitly replaced",
+            "map": "map_tiles and map_hidden are created lazily only when map.enabled = true; map.tile_storage supports sqlite",
             "log_events": "top-level boolean"
         }
     })
@@ -1181,6 +1208,35 @@ fn logs_economy(query: &HashMap<String, String>, config: &OverloadConfig) -> Res
         "since_seconds": since_secs,
         "transactions": transactions
     }))
+}
+
+fn normalize_map_dim(raw: &str) -> String {
+    let dim = raw.trim().to_ascii_lowercase();
+    if dim.is_empty() {
+        "minecraft:overworld".into()
+    } else if dim.contains(':') {
+        dim
+    } else {
+        format!("minecraft:{dim}")
+    }
+}
+
+fn map_tile_query(query: &HashMap<String, String>) -> Result<Value, ApiError> {
+    let api = runtime_api()?;
+    let dim_raw = query_value(query, "dim")
+        .ok_or_else(|| ApiError::BadRequest("query parameter `dim` is required".into()))?;
+    let dim = normalize_map_dim(dim_raw);
+    let cx_raw = query_value(query, "cx")
+        .ok_or_else(|| ApiError::BadRequest("query parameter `cx` is required".into()))?;
+    let cz_raw = query_value(query, "cz")
+        .ok_or_else(|| ApiError::BadRequest("query parameter `cz` is required".into()))?;
+    let cx: i32 = cx_raw
+        .parse()
+        .map_err(|_| ApiError::BadRequest(format!("invalid cx `{cx_raw}`")))?;
+    let cz: i32 = cz_raw
+        .parse()
+        .map_err(|_| ApiError::BadRequest(format!("invalid cz `{cz_raw}`")))?;
+    crate::modules::map::api_tile_json(api, &dim, cx, cz).map_err(ApiError::NotFound)
 }
 
 fn auction_listing_json(api: &OverloadAPI, listing: &AuctionListing) -> Value {

@@ -10,6 +10,7 @@ pub mod chat_translate;
 pub mod display;
 pub mod economy;
 pub mod essentials;
+pub mod map;
 pub mod menus;
 pub mod perms;
 pub mod protect;

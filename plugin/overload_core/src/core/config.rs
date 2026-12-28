@@ -28,6 +28,7 @@ pub struct OverloadConfig {
     pub menus: MenusConfig,
     pub shop: ShopConfig,
     pub auction: AuctionConfig,
+    pub map: MapConfig,
     pub chat_filter: ChatFilterConfig,
     pub chat_translate: ChatTranslateConfig,
     pub ai_api: AiApiConfig,
@@ -48,9 +49,44 @@ impl Default for OverloadConfig {
             menus: MenusConfig::default(),
             shop: ShopConfig::default(),
             auction: AuctionConfig::default(),
+            map: MapConfig::default(),
             chat_filter: ChatFilterConfig::default(),
             chat_translate: ChatTranslateConfig::default(),
             ai_api: AiApiConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapConfig {
+    /// Master switch for the 2D map module; disabled means no map tables, no renderer and no
+    /// overlay endpoints data.
+    pub enabled: bool,
+    /// Minimum delay between render passes, in milliseconds.
+    pub render_interval_ms: u64,
+    /// Maximum dirty chunks re-rendered per pass (also bounded per tick).
+    pub max_chunks_per_tick: usize,
+    /// Include online players in `/api/v1/map/overlays`.
+    pub show_players: bool,
+    /// Hide players who have not completed `/login` from map overlays.
+    pub hide_unauthenticated: bool,
+    /// Default client zoom hint (1 = 16x16 blocks per tile).
+    pub default_zoom: u8,
+    /// Tile persistence backend; `"sqlite"` stores tiles in `map_tiles`.
+    pub tile_storage: String,
+}
+
+impl Default for MapConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            render_interval_ms: 2000,
+            max_chunks_per_tick: 2,
+            show_players: true,
+            hide_unauthenticated: true,
+            default_zoom: 1,
+            tile_storage: "sqlite".into(),
         }
     }
 }

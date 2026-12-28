@@ -392,10 +392,13 @@ fn cmd_setspawn(
         Err(error) => return vec![red(format!("Хранилище недоступно: {error}"))],
     };
     match db.essentials_save_spawn(&position) {
-        Ok(()) => vec![green(format!(
-            "Спавн установлен: {} ({:.2}, {:.2}, {:.2}).",
-            position.dimension, position.x, position.y, position.z
-        ))],
+        Ok(()) => {
+            crate::modules::map::sync_essential_overlays(api);
+            vec![green(format!(
+                "Спавн установлен: {} ({:.2}, {:.2}, {:.2}).",
+                position.dimension, position.x, position.y, position.z
+            ))]
+        }
         Err(error) => vec![red(format!("Не удалось сохранить спавн: {error}"))],
     }
 }
@@ -606,10 +609,13 @@ fn cmd_setwarp(
         Err(error) => return vec![red(format!("Хранилище недоступно: {error}"))],
     };
     match db.essentials_set_warp(name, &position, &created_by) {
-        Ok(()) => vec![green(format!(
-            "Варп {name} установлен: {} ({:.2}, {:.2}, {:.2}).",
-            position.dimension, position.x, position.y, position.z
-        ))],
+        Ok(()) => {
+            crate::modules::map::sync_essential_overlays(api);
+            vec![green(format!(
+                "Варп {name} установлен: {} ({:.2}, {:.2}, {:.2}).",
+                position.dimension, position.x, position.y, position.z
+            ))]
+        }
         Err(error) => vec![red(format!("Не удалось сохранить варп: {error}"))],
     }
 }
@@ -641,7 +647,10 @@ fn cmd_delwarp(
         Err(error) => return vec![red(format!("Хранилище недоступно: {error}"))],
     };
     match db.essentials_delete_warp(name) {
-        Ok(true) => vec![green(format!("Варп {name} удалён."))],
+        Ok(true) => {
+            crate::modules::map::sync_essential_overlays(api);
+            vec![green(format!("Варп {name} удалён."))]
+        }
         Ok(false) => vec![red(format!("Варп {name} не найден."))],
         Err(error) => vec![red(format!("Не удалось удалить варп: {error}"))],
     }

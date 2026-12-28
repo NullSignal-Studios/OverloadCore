@@ -1174,6 +1174,12 @@ pub fn on_player_commands_sent(api: &OverloadAPI, event: &mut PlayerCommandsSent
                     || api.has_permission(uuid, "overload.auction.sell"))
         }
         "lang" => api.has_permission(uuid, "overload.chat.lang"),
+        "map" => {
+            crate::modules::map::is_enabled()
+                && (api.has_permission(uuid, "overload.map.use")
+                    || api.has_permission(uuid, "overload.map.privacy")
+                    || api.has_permission(uuid, "overload.map.admin"))
+        }
         "setspawn" => {
             crate::modules::essentials::is_enabled()
                 && api.has_permission(uuid, "overload.essentials.setspawn")
@@ -1265,6 +1271,36 @@ pub fn on_tab_complete(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut
 
     match (root, context.len()) {
         (Some("menu" | "hub"), _) => {}
+        (Some("map"), 1) => {
+            if crate::modules::map::is_enabled() {
+                if api.has_permission(uuid, "overload.map.use") {
+                    prefix_candidates(
+                        vec!["layers".to_owned()],
+                        "Слои карты: маркеры и регионы",
+                        true,
+                    );
+                }
+                if api.has_permission(uuid, "overload.map.privacy") {
+                    prefix_candidates(
+                        vec!["hide".to_owned()],
+                        "Скрыть себя на карте мира",
+                        true,
+                    );
+                    prefix_candidates(
+                        vec!["show".to_owned()],
+                        "Показать себя на карте мира",
+                        true,
+                    );
+                }
+                if api.has_permission(uuid, "overload.map.admin") {
+                    prefix_candidates(
+                        vec!["render".to_owned()],
+                        "Перерендерить текущий чанк",
+                        true,
+                    );
+                }
+            }
+        }
         (Some("lang"), 1) => {
             if api.has_permission(uuid, "overload.chat.lang") {
                 prefix_candidates(

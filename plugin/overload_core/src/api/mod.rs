@@ -5,12 +5,14 @@
 
 pub mod checks;
 pub mod logger;
+pub mod map;
 pub mod permissions;
 pub mod sessions;
 pub mod storage;
 pub mod text;
 
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{Arc, OnceLock, RwLock},
 };
@@ -23,6 +25,7 @@ pub use checks::{
     TrafficLimits,
 };
 pub use logger::Logger;
+pub use map::{MapMarker, MapRegion};
 pub use permissions::PermissionService;
 #[allow(unused_imports)]
 pub use sessions::{AuthStatus, PlayerSession, SessionRegistry};
@@ -69,6 +72,8 @@ pub struct OverloadAPI {
     events: EventBus,
     storage: OnceLock<Arc<Database>>,
     currency: RwLock<CurrencySettings>,
+    map_markers: RwLock<HashMap<String, MapMarker>>,
+    map_regions: RwLock<HashMap<String, MapRegion>>,
 }
 
 impl Default for OverloadAPI {
@@ -87,7 +92,81 @@ impl OverloadAPI {
             events: EventBus::new(),
             storage: OnceLock::new(),
             currency: RwLock::new(CurrencySettings::default()),
+            map_markers: RwLock::new(HashMap::new()),
+            map_regions: RwLock::new(HashMap::new()),
         }
+    }
+
+    // --- map overlays (extensible registry for clans/nations/claims) ------------------------
+
+    /// Registers or replaces a point marker by `marker.id`.
+    pub fn register_map_marker(&self, marker: MapMarker) {
+        let mut markers = self
+            .map_markers
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        markers.insert(marker.id.clone(), marker);
+    }
+
+    /// Removes a point marker by id; returns true when it existed.
+    pub fn remove_map_marker(&self, id: &str) -> bool {
+        self.map_markers
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id)
+            .is_some()
+    }
+
+    /// Snapshot of all markers, sorted by `(layer, id)`.
+    pub fn map_markers(&self) -> Vec<MapMarker> {
+        let mut markers: Vec<MapMarker> = self
+            .map_markers
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        markers.sort_by(|left, right| {
+            left.layer
+                .cmp(&right.layer)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        markers
+    }
+
+    /// Registers or replaces a region by `region.id`.
+    pub fn register_map_region(&self, region: MapRegion) {
+        let mut regions = self
+            .map_regions
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        regions.insert(region.id.clone(), region);
+    }
+
+    /// Removes a region by id; returns true when it existed.
+    pub fn remove_map_region(&self, id: &str) -> bool {
+        self.map_regions
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id)
+            .is_some()
+    }
+
+    /// Snapshot of all regions, sorted by `(layer, id)`.
+    pub fn map_regions(&self) -> Vec<MapRegion> {
+        let mut regions: Vec<MapRegion> = self
+            .map_regions
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        regions.sort_by(|left, right| {
+            left.layer
+                .cmp(&right.layer)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        regions
     }
 
     pub fn sessions(&self) -> &SessionRegistry {

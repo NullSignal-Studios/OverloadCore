@@ -305,6 +305,47 @@ pub struct AuctionListing {
     pub net_cents: i64,
 }
 
+/// One rendered 2D map tile (`map_tiles`): 16x16 RGBA colors + per-column surface height.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapTileRow {
+    pub dim: String,
+    pub cx: i32,
+    pub cz: i32,
+    pub version: i64,
+    pub updated_at: i64,
+    pub colors: Vec<u8>,
+    pub heights: Vec<i16>,
+}
+
+fn encode_i16(values: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len() * 2);
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+fn decode_i16(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .chunks_exact(2)
+        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect()
+}
+
+fn map_tile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MapTileRow> {
+    let colors: Vec<u8> = row.get(5)?;
+    let heights: Vec<u8> = row.get(6)?;
+    Ok(MapTileRow {
+        dim: row.get(0)?,
+        cx: row.get(1)?,
+        cz: row.get(2)?,
+        version: row.get(3)?,
+        updated_at: row.get(4)?,
+        colors,
+        heights: decode_i16(&heights),
+    })
+}
+
 /// Result of one atomic auction purchase (`BEGIN IMMEDIATE`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuctionPurchase {
@@ -809,6 +850,8 @@ impl Database {
             "overload.auction.use",
             "overload.auction.sell",
             "overload.chat.lang",
+            "overload.map.use",
+            "overload.map.privacy",
         ];
         for node in DEFAULT_NODES {
             tx.execute(
@@ -1127,6 +1170,165 @@ impl Database {
         )
         .map_err(|e| db_error("write chat_lang", e))?;
         Ok(())
+    }
+
+    // --- 2D map tiles (tables are created lazily by the `map` module only when enabled) -------
+
+    /// Creates `map_tiles` and `map_hidden`; called by the map module on enable.
+    pub fn ensure_map_tables(&self) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS map_tiles (
+                 dim        TEXT NOT NULL,
+                 cx         INTEGER NOT NULL,
+                 cz         INTEGER NOT NULL,
+                 version    INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 colors     BLOB NOT NULL,
+                 heights    BLOB NOT NULL,
+                 PRIMARY KEY (dim, cx, cz)
+             );
+             CREATE TABLE IF NOT EXISTS map_hidden (
+                 player_uuid TEXT PRIMARY KEY NOT NULL,
+                 hidden      INTEGER NOT NULL DEFAULT 0,
+                 updated_at  INTEGER NOT NULL
+             );",
+        )
+        .map_err(|e| db_error("create map tables", e))
+    }
+
+    pub fn map_tile(
+        &self,
+        dim: &str,
+        cx: i32,
+        cz: i32,
+    ) -> Result<Option<MapTileRow>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT dim, cx, cz, version, updated_at, colors, heights
+             FROM map_tiles WHERE dim = ?1 AND cx = ?2 AND cz = ?3",
+            params![dim, cx, cz],
+            map_tile_row,
+        )
+        .optional()
+        .map_err(|e| db_error("read map tile", e))
+    }
+
+    /// Stores a rendered tile, incrementing `version` (`1` for a new tile).
+    pub fn map_upsert_tile(
+        &self,
+        dim: &str,
+        cx: i32,
+        cz: i32,
+        colors: &[u8],
+        heights: &[i16],
+    ) -> Result<MapTileRow, StorageError> {
+        if colors.len() != 16 * 16 * 4 || heights.len() != 16 * 16 {
+            return Err(StorageError::new("invalid map tile dimensions"));
+        }
+        let height_bytes = encode_i16(heights);
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin map tile upsert", e))?;
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT version FROM map_tiles WHERE dim = ?1 AND cx = ?2 AND cz = ?3",
+                params![dim, cx, cz],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_error("read map tile version", e))?;
+        let version = existing.unwrap_or(0).saturating_add(1);
+        let updated_at = unix_now();
+        tx.execute(
+            "INSERT INTO map_tiles (dim, cx, cz, version, updated_at, colors, heights)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(dim, cx, cz) DO UPDATE SET
+                 version = excluded.version,
+                 updated_at = excluded.updated_at,
+                 colors = excluded.colors,
+                 heights = excluded.heights",
+            params![dim, cx, cz, version, updated_at, colors, height_bytes],
+        )
+        .map_err(|e| db_error("upsert map tile", e))?;
+        tx.commit()
+            .map_err(|e| db_error("commit map tile upsert", e))?;
+        Ok(MapTileRow {
+            dim: dim.to_owned(),
+            cx,
+            cz,
+            version,
+            updated_at,
+            colors: colors.to_vec(),
+            heights: heights.to_vec(),
+        })
+    }
+
+    pub fn map_tiles_count(&self) -> Result<u64, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row("SELECT COUNT(*) FROM map_tiles", [], |row| row.get(0))
+            .map_err(|e| db_error("count map tiles", e))
+    }
+
+    pub fn map_tiles_by_dim(&self) -> Result<Vec<(String, u32)>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT dim, COUNT(*) FROM map_tiles GROUP BY dim ORDER BY dim")
+            .map_err(|e| db_error("prepare map tiles by dim", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| db_error("query map tiles by dim", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (dim, count) = row.map_err(|e| db_error("read map tile count", e))?;
+            out.push((dim, count.max(0) as u32));
+        }
+        Ok(out)
+    }
+
+    pub fn map_hidden(&self, uuid: u128) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let hidden: Option<i64> = conn
+            .query_row(
+                "SELECT hidden FROM map_hidden WHERE player_uuid = ?1",
+                params![uuid_key(uuid)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_error("read map hidden", e))?;
+        Ok(hidden.unwrap_or(0) != 0)
+    }
+
+    pub fn set_map_hidden(&self, uuid: u128, hidden: bool) -> Result<(), StorageError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO map_hidden (player_uuid, hidden, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(player_uuid) DO UPDATE SET hidden = excluded.hidden, updated_at = excluded.updated_at",
+            params![uuid_key(uuid), i64::from(hidden), unix_now()],
+        )
+        .map_err(|e| db_error("write map hidden", e))?;
+        Ok(())
+    }
+
+    pub fn map_hidden_players(&self) -> Result<Vec<u128>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT player_uuid FROM map_hidden WHERE hidden = 1 ORDER BY player_uuid")
+            .map_err(|e| db_error("prepare map hidden players", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| db_error("query map hidden players", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let text = row.map_err(|e| db_error("read map hidden player", e))?;
+            if let Ok(uuid) = u128::from_str_radix(&text, 16) {
+                out.push(uuid);
+            }
+        }
+        Ok(out)
     }
 
     /// All economy accounts with their balances in cents, ordered by UUID.

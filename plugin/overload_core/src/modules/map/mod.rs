@@ -1,0 +1,1045 @@
+//! Lightweight 2D world map: renders 16x16 surface tiles from loaded chunks only (no chunk
+//! forcing), stores them in SQLite `map_tiles`, maintains a dirty queue fed by block changes and
+//! player chunk transitions, and exposes an extensible overlay API (markers/regions) for future
+//! clans, nations and claims plus `ai_api` read endpoints.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    sync::{LazyLock, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use mod_api::{
+    BlockChangedByEvent, Command, CommandSource, Flow, Heightmap, HostBlockStates, LevelHost,
+    RegisterCommandsEvent, RunModCommandEvent, ServerHost, Text,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    api::{
+        MapMarker, MapRegion, OverloadAPI, uuid_key,
+        text::{colored, plain},
+    },
+    core::{
+        config::{MapConfig, OverloadConfig},
+        module::OverloadModule,
+    },
+};
+
+pub const PERM_MAP_USE: &str = "overload.map.use";
+pub const PERM_MAP_PRIVACY: &str = "overload.map.privacy";
+pub const PERM_MAP_ADMIN: &str = "overload.map.admin";
+
+const STANDARD_DIMENSIONS: [&str; 3] = [
+    "minecraft:overworld",
+    "minecraft:the_nether",
+    "minecraft:the_end",
+];
+const MAX_DIRTY_QUEUE: usize = 4096;
+
+#[derive(Clone, Debug)]
+struct MapPlayerSnapshot {
+    uuid: u128,
+    name: String,
+    dim: String,
+    x: f64,
+    y: f64,
+    z: f64,
+    authenticated: bool,
+}
+
+struct MapState {
+    config: MapConfig,
+    tables_ready: bool,
+    dirty: VecDeque<(String, i32, i32)>,
+    dirty_set: HashSet<(String, i32, i32)>,
+    next_render: Instant,
+    known_chunks: HashMap<u128, (String, i32, i32)>,
+    players: Vec<MapPlayerSnapshot>,
+    hidden_players: HashSet<u128>,
+    known_warp_ids: HashSet<String>,
+    dimensions: Vec<String>,
+}
+
+impl Default for MapState {
+    fn default() -> Self {
+        Self {
+            config: MapConfig::default(),
+            tables_ready: false,
+            dirty: VecDeque::new(),
+            dirty_set: HashSet::new(),
+            next_render: Instant::now(),
+            known_chunks: HashMap::new(),
+            players: Vec::new(),
+            hidden_players: HashSet::new(),
+            known_warp_ids: HashSet::new(),
+            dimensions: Vec::new(),
+        }
+    }
+}
+
+static STATE: LazyLock<Mutex<MapState>> = LazyLock::new(|| Mutex::new(MapState::default()));
+
+fn state() -> MutexGuard<'static, MapState> {
+    STATE.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+pub fn is_enabled() -> bool {
+    state().config.enabled
+}
+
+fn red(message: impl Into<String>) -> Text {
+    colored(message, "red")
+}
+
+fn green(message: impl Into<String>) -> Text {
+    colored(message, "green")
+}
+
+fn yellow(message: impl Into<String>) -> Text {
+    colored(message, "yellow")
+}
+
+fn render_interval(config: &MapConfig) -> Duration {
+    Duration::from_millis(config.render_interval_ms.clamp(100, 60_000))
+}
+
+// --- dirty queue and overlays --------------------------------------------------------------
+
+fn mark_dirty_with_priority(dim: &str, cx: i32, cz: i32, front: bool) {
+    let mut state = state();
+    if !state.config.enabled || !state.tables_ready {
+        return;
+    }
+    let key = (dim.to_owned(), cx, cz);
+    if front {
+        if state.dirty_set.contains(&key) {
+            state.dirty.retain(|existing| existing != &key);
+        }
+        state.dirty.push_front(key.clone());
+        state.dirty_set.insert(key);
+        if state.dirty.len() > MAX_DIRTY_QUEUE {
+            if let Some(oldest) = state.dirty.pop_back() {
+                state.dirty_set.remove(&oldest);
+            }
+        }
+        return;
+    }
+    if state.dirty_set.insert(key.clone()) {
+        state.dirty.push_back(key);
+        if state.dirty.len() > MAX_DIRTY_QUEUE {
+            if let Some(oldest) = state.dirty.pop_front() {
+                state.dirty_set.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn mark_dirty(dim: &str, cx: i32, cz: i32) {
+    mark_dirty_with_priority(dim, cx, cz, false);
+}
+
+/// Marks the chunk containing a block changed by any cause (existing `block_changed_by` hook).
+/// Player edits are prioritised so the map reflects them on the next render pass.
+pub fn on_block_changed(api: &OverloadAPI, _level: &dyn LevelHost, event: &mut BlockChangedByEvent<'_>) {
+    let _ = api;
+    if !is_enabled() {
+        return;
+    }
+    let dim = event.dimension.key().id().to_owned();
+    let cx = event.pos.x.div_euclid(16);
+    let cz = event.pos.z.div_euclid(16);
+    let priority = !matches!(
+        event.cause,
+        mod_api::BlockChangeCause::Natural | mod_api::BlockChangeCause::Unknown
+    );
+    mark_dirty_with_priority(&dim, cx, cz, priority);
+}
+
+fn remove_auto_overlays(api: &OverloadAPI) {
+    api.remove_map_marker("spawn");
+    let stale: Vec<String> = {
+        let mut state = state();
+        let stale = state.known_warp_ids.drain().collect();
+        stale
+    };
+    for id in stale {
+        api.remove_map_marker(&id);
+    }
+}
+
+/// Publishes the `essentials` spawn (layer `system`) and all warps (layer `warps`) as map
+/// markers, updating/removing them as `/setspawn`, `/setwarp` and `/delwarp` change the DB.
+pub fn sync_essential_overlays(api: &OverloadAPI) {
+    if !is_enabled() {
+        return;
+    }
+    let Ok(db) = api.storage() else {
+        return;
+    };
+    match db.essentials_spawn().ok().flatten() {
+        Some(position) => api.register_map_marker(MapMarker {
+            id: "spawn".into(),
+            layer: "system".into(),
+            dim: position.dimension.clone(),
+            x: position.x,
+            y: position.y,
+            z: position.z,
+            label: "Спавн".into(),
+            color: "#FFB300".into(),
+            icon: "spawn".into(),
+        }),
+        None => {
+            api.remove_map_marker("spawn");
+        }
+    }
+    let warps = db.essentials_warps().unwrap_or_default();
+    let current: HashSet<String> = warps.iter().map(|warp| format!("warp:{}", warp.name)).collect();
+    for warp in warps {
+        let id = format!("warp:{}", warp.name);
+        api.register_map_marker(MapMarker {
+            id,
+            layer: "warps".into(),
+            dim: warp.position.dimension.clone(),
+            x: warp.position.x,
+            y: warp.position.y,
+            z: warp.position.z,
+            label: warp.name.clone(),
+            color: "#38BDF8".into(),
+            icon: "warp".into(),
+        });
+    }
+    let stale: Vec<String> = {
+        let mut state = state();
+        let stale = state
+            .known_warp_ids
+            .difference(&current)
+            .cloned()
+            .collect::<Vec<_>>();
+        state.known_warp_ids = current;
+        stale
+    };
+    for id in stale {
+        api.remove_map_marker(&id);
+    }
+}
+
+// --- tile rendering ------------------------------------------------------------------------
+
+/// Renders one loaded chunk into 16x16 RGBA colors (index `x + z * 16`, 4 bytes each) and the
+/// surface height (`y` of the top solid block per column). Unloaded chunks return `None` and are
+/// never forced to load.
+fn render_chunk(
+    host: &mut dyn ServerHost,
+    dim: &str,
+    cx: i32,
+    cz: i32,
+) -> Option<(Vec<u8>, Vec<i16>)> {
+    let level = host.level(dim)?;
+    let chunk = level.chunk_ref(host, [cx, cz])?;
+    if !chunk.loaded(host) {
+        return None;
+    }
+    let heightmap = chunk.heightmap(host, Heightmap::WorldSurface)?;
+    if heightmap.len() < 256 {
+        return None;
+    }
+    let block_states = host.block_states();
+    let mut heights = vec![0i16; 256];
+    let mut colors = vec![0u8; 256 * 4];
+    let base_x = cx.saturating_mul(16);
+    let base_z = cz.saturating_mul(16);
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let idx = (x + z * 16) as usize;
+            let top_y = i32::from(heightmap[idx]) - 1;
+            let wx = base_x + x;
+            let wz = base_z + z;
+            let mut chosen: Option<(i32, u8)> = None;
+            let mut fallback: Option<(i32, u8)> = None;
+            let lowest = top_y - 24;
+            for y in (lowest..=top_y).rev() {
+                let Some(block_state) = level.block_state(host, [wx, y, wz]) else {
+                    continue;
+                };
+                if block_states.is_air(block_state).unwrap_or(false) {
+                    continue;
+                }
+                let Some(color_id) = block_states.map_color(block_state) else {
+                    continue;
+                };
+                if color_id == 0 {
+                    continue;
+                }
+                if block_states.is_solid_render(block_state).unwrap_or(false) {
+                    chosen = Some((y, color_id));
+                    break;
+                }
+                if fallback.is_none() {
+                    fallback = Some((y, color_id));
+                }
+            }
+            if let Some((y, color_id)) = chosen.or(fallback) {
+                heights[idx] = y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                let packed = (color_id.min(63) << 2) | 2;
+                let rgba = block_states
+                    .map_color_rgba(packed)
+                    .unwrap_or([0, 0, 0, 0]);
+                colors[idx * 4..idx * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+    // Light height-based relief shading against the east/south neighbours.
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let idx = (x + z * 16) as usize;
+            if colors[idx * 4 + 3] == 0 {
+                continue;
+            }
+            let height = i32::from(heights[idx]);
+            let east = if x < 15 {
+                i32::from(heights[(x + 1 + z * 16) as usize])
+            } else {
+                height
+            };
+            let south = if z < 15 {
+                i32::from(heights[(x + (z + 1) * 16) as usize])
+            } else {
+                height
+            };
+            let average = (east + south) / 2;
+            let factor = if height > average {
+                1.08f32
+            } else if height < average {
+                0.88f32
+            } else {
+                1.0f32
+            };
+            if (factor - 1.0).abs() > f32::EPSILON {
+                for channel in 0..3 {
+                    let value = (f32::from(colors[idx * 4 + channel]) * factor).round() as i32;
+                    colors[idx * 4 + channel] = value.clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+    Some((colors, heights))
+}
+
+fn render_pass(host: &mut dyn ServerHost, api: &OverloadAPI) {
+    let budget = state().config.max_chunks_per_tick.max(1);
+    let mut jobs = Vec::new();
+    {
+        let mut state = state();
+        for _ in 0..budget {
+            let Some(key) = state.dirty.pop_front() else {
+                break;
+            };
+            state.dirty_set.remove(&key);
+            jobs.push(key);
+        }
+    }
+    if jobs.is_empty() {
+        return;
+    }
+    let Ok(db) = api.storage() else {
+        return;
+    };
+    for (dim, cx, cz) in jobs {
+        let Some((colors, heights)) = render_chunk(host, &dim, cx, cz) else {
+            continue;
+        };
+        if let Err(error) = db.map_upsert_tile(&dim, cx, cz, &colors, &heights) {
+            api.logger().warn(
+                host,
+                format!("map: не удалось сохранить тайл {dim} ({cx}, {cz}): {error}"),
+            );
+        }
+    }
+}
+
+// --- module --------------------------------------------------------------------------------
+
+pub struct MapModule;
+
+pub static MAP: MapModule = MapModule;
+
+impl OverloadModule for MapModule {
+    fn name(&self) -> &'static str {
+        "map"
+    }
+
+    fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+        let cfg = &config.map;
+        if !cfg.enabled {
+            {
+                let mut state = state();
+                state.config = cfg.clone();
+                state.tables_ready = false;
+                state.dirty.clear();
+                state.dirty_set.clear();
+                state.known_chunks.clear();
+                state.players.clear();
+                state.hidden_players.clear();
+                state.dimensions.clear();
+            }
+            remove_auto_overlays(api);
+            return Ok(());
+        }
+        if !cfg.tile_storage.trim().eq_ignore_ascii_case("sqlite") {
+            state().config.enabled = false;
+            return Err(format!(
+                "map.tile_storage: поддерживается только \"sqlite\" (получено `{}`)",
+                cfg.tile_storage
+            ));
+        }
+        let db = match api.storage() {
+            Ok(db) => db,
+            Err(error) => {
+                state().config.enabled = false;
+                return Err(format!("map storage unavailable: {error}"));
+            }
+        };
+        if let Err(error) = db.ensure_map_tables() {
+            state().config.enabled = false;
+            return Err(format!("map tables: {error}"));
+        }
+        let hidden = db.map_hidden_players().unwrap_or_default().into_iter().collect();
+        {
+            let mut state = state();
+            state.config = cfg.clone();
+            state.tables_ready = true;
+            state.dirty.clear();
+            state.dirty_set.clear();
+            state.known_chunks.clear();
+            state.players.clear();
+            state.hidden_players = hidden;
+            state.known_warp_ids.clear();
+            state.dimensions.clear();
+            state.next_render = Instant::now() + render_interval(cfg);
+        }
+        sync_essential_overlays(api);
+        Ok(())
+    }
+
+    fn on_disable(&self, api: &OverloadAPI) {
+        {
+            let mut state = state();
+            state.tables_ready = false;
+            state.dirty.clear();
+            state.dirty_set.clear();
+            state.known_chunks.clear();
+            state.players.clear();
+            state.dimensions.clear();
+        }
+        remove_auto_overlays(api);
+    }
+
+    fn on_tick(
+        &self,
+        host: &mut dyn ServerHost,
+        api: &OverloadAPI,
+        _config: &OverloadConfig,
+    ) {
+        if !state().config.enabled {
+            return;
+        }
+        let dimensions: Vec<String> = STANDARD_DIMENSIONS
+            .iter()
+            .filter(|dim| host.level(dim).is_some())
+            .map(|dim| (*dim).to_owned())
+            .collect();
+        let sessions = api.sessions().all();
+        let hidden = state().hidden_players.clone();
+        let mut snapshots = Vec::new();
+        let mut newly_dirty: Vec<(String, i32, i32)> = Vec::new();
+        let mut online: HashSet<u128> = HashSet::with_capacity(sessions.len());
+        {
+            let mut state = state();
+            for session in &sessions {
+                online.insert(session.uuid);
+                let Some(player) = host.player(session.uuid) else {
+                    continue;
+                };
+                let Some(position) = player.entity().position(host) else {
+                    continue;
+                };
+                let dim = player
+                    .dimension(host)
+                    .map(|dimension| dimension.to_string())
+                    .unwrap_or_else(|| "minecraft:overworld".to_owned());
+                let block_x = position[0].floor() as i32;
+                let block_z = position[2].floor() as i32;
+                let cx = block_x.div_euclid(16);
+                let cz = block_z.div_euclid(16);
+                let key = (dim.clone(), cx, cz);
+                if state.known_chunks.get(&session.uuid) != Some(&key) {
+                    state.known_chunks.insert(session.uuid, key.clone());
+                    newly_dirty.push(key);
+                }
+                snapshots.push(MapPlayerSnapshot {
+                    uuid: session.uuid,
+                    name: session.name.clone(),
+                    dim,
+                    x: position[0],
+                    y: position[1],
+                    z: position[2],
+                    authenticated: session.authenticated,
+                });
+            }
+            state.known_chunks.retain(|uuid, _| online.contains(uuid));
+            state.players = snapshots;
+            state.dimensions = dimensions;
+        }
+        for (dim, cx, cz) in newly_dirty {
+            mark_dirty_with_priority(&dim, cx, cz, true);
+        }
+        let _ = hidden;
+        let due = {
+            let mut state = state();
+            let now = Instant::now();
+            if now < state.next_render {
+                return;
+            }
+            state.next_render = now + render_interval(&state.config);
+            true
+        };
+        if due {
+            sync_essential_overlays(api);
+            render_pass(host, api);
+        }
+    }
+}
+
+// --- commands ------------------------------------------------------------------------------
+
+pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
+    event.commands.push(Command::new("map"));
+    event.commands.push(Command::new("map layers"));
+    event.commands.push(Command::new("map hide"));
+    event.commands.push(Command::new("map show"));
+    event.commands.push(Command::new("map render"));
+}
+
+fn player_uuid(source: &CommandSource) -> Option<u128> {
+    match source {
+        CommandSource::Player { player, .. } => Some(player.uuid()),
+        _ => None,
+    }
+}
+
+fn has_perm(api: &OverloadAPI, source: &CommandSource, node: &str) -> bool {
+    match source {
+        CommandSource::Console { .. } => true,
+        CommandSource::Player { player, .. } => api.has_permission(player.uuid(), node),
+        _ => false,
+    }
+}
+
+fn player_position(
+    host: &mut dyn ServerHost,
+    uuid: u128,
+) -> Option<(String, f64, f64, f64)> {
+    let player = host.player(uuid)?;
+    let position = player.entity().position(host)?;
+    let dim = player
+        .dimension(host)
+        .map(|dimension| dimension.to_string())
+        .unwrap_or_else(|| "minecraft:overworld".to_owned());
+    Some((dim, position[0], position[1], position[2]))
+}
+
+fn player_chunk(px: f64, pz: f64) -> (i32, i32) {
+    (
+        (px.floor() as i32).div_euclid(16),
+        (pz.floor() as i32).div_euclid(16),
+    )
+}
+
+pub fn run_mod_command(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    event: &mut RunModCommandEvent<'_>,
+) -> Flow {
+    let Some(root) = event.command.literals.first() else {
+        return Flow::Continue;
+    };
+    if !root.eq_ignore_ascii_case("map") {
+        return Flow::Continue;
+    }
+    let subcommand = event
+        .command
+        .literals
+        .get(1)
+        .map(|literal| literal.to_ascii_lowercase());
+    let lines = match subcommand.as_deref() {
+        None => cmd_summary(host, api, event.source),
+        Some("layers") => cmd_layers(api, event.source),
+        Some("hide") => cmd_set_hidden(host, api, event.source, true),
+        Some("show") => cmd_set_hidden(host, api, event.source, false),
+        Some("render") => cmd_render(host, api, event.source),
+        Some(_) => vec![plain(
+            "Использование: /map, /map layers, /map hide, /map show, /map render",
+        )],
+    };
+    for line in lines {
+        let _ = host.commands().feedback(line);
+    }
+    Flow::Cancel
+}
+
+fn map_disabled() -> Text {
+    yellow("2D-карта отключена в конфигурации (map.enabled = false).")
+}
+
+fn cmd_summary(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    source: &CommandSource,
+) -> Vec<Text> {
+    if !has_perm(api, source, PERM_MAP_USE) {
+        return vec![red(format!(
+            "Недостаточно прав: нужно право {PERM_MAP_USE}."
+        ))];
+    }
+    let Some(uuid) = player_uuid(source) else {
+        return vec![red("Команда доступна только игроку.")];
+    };
+    let Some((dim, px, py, pz)) = player_position(host, uuid) else {
+        return vec![red("Игрок не в сети.")];
+    };
+    let (cx, cz) = player_chunk(px, pz);
+    let enabled = state().config.enabled;
+    let mut lines = vec![plain(format!(
+        "Чанк: ({cx}, {cz}) • координаты: {px:.1}, {py:.1}, {pz:.1} • мир: {dim}"
+    ))];
+    if !enabled {
+        lines.push(map_disabled());
+    } else {
+        let tiles = api
+            .storage()
+            .ok()
+            .and_then(|db| db.map_tiles_count().ok())
+            .unwrap_or(0);
+        let (queued, hidden) = {
+            let state = state();
+            (state.dirty.len(), state.hidden_players.contains(&uuid))
+        };
+        lines.push(plain(format!(
+            "2D-карта: включена • тайлов: {tiles} • в очереди: {queued} • скрыты на карте: {}",
+            if hidden { "да" } else { "нет" }
+        )));
+        let mut markers: Vec<(f64, MapMarker)> = api
+            .map_markers()
+            .into_iter()
+            .filter(|marker| marker.dim.eq_ignore_ascii_case(&dim))
+            .map(|marker| {
+                let dx = marker.x - px;
+                let dy = marker.y - py;
+                let dz = marker.z - pz;
+                ((dx * dx + dy * dy + dz * dz).sqrt(), marker)
+            })
+            .collect();
+        markers.sort_by(|left, right| left.0.total_cmp(&right.0));
+        if markers.is_empty() {
+            lines.push(plain("Маркеров в этом мире нет."));
+        } else {
+            lines.push(yellow("Ближайшие маркеры:"));
+            for (distance, marker) in markers.into_iter().take(3) {
+                lines.push(plain(format!(
+                    " - {} [{}] ({:.0}, {:.0}, {:.0}) — {:.1} м",
+                    marker.label, marker.layer, marker.x, marker.y, marker.z, distance
+                )));
+            }
+        }
+        let mut regions: Vec<(f64, MapRegion)> = api
+            .map_regions()
+            .into_iter()
+            .filter(|region| region.dim.eq_ignore_ascii_case(&dim))
+            .map(|region| {
+                let inside = region.chunks.iter().any(|chunk| chunk[0] == cx && chunk[1] == cz);
+                let distance = if inside {
+                    0.0
+                } else if !region.chunks.is_empty() {
+                    region
+                        .chunks
+                        .iter()
+                        .map(|chunk| {
+                            let bx = f64::from(chunk[0] * 16 + 8) - px;
+                            let bz = f64::from(chunk[1] * 16 + 8) - pz;
+                            (bx * bx + bz * bz).sqrt()
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                } else if !region.polygon.is_empty() {
+                    region
+                        .polygon
+                        .iter()
+                        .map(|point| {
+                            let bx = f64::from(point[0]) - px;
+                            let bz = f64::from(point[1]) - pz;
+                            (bx * bx + bz * bz).sqrt()
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                } else {
+                    f64::INFINITY
+                };
+                (distance, region)
+            })
+            .collect();
+        regions.sort_by(|left, right| left.0.total_cmp(&right.0));
+        if regions.is_empty() {
+            lines.push(plain("Регионов в этом мире нет."));
+        } else {
+            lines.push(yellow("Ближайшие регионы:"));
+            for (distance, region) in regions.into_iter().take(3) {
+                let position = if distance <= 0.0 {
+                    "внутри".to_owned()
+                } else if distance.is_finite() {
+                    format!("{distance:.1} м")
+                } else {
+                    "нет границ".to_owned()
+                };
+                lines.push(plain(format!(
+                    " - {} [{}] — {position}",
+                    region.name, region.layer
+                )));
+            }
+        }
+    }
+    lines
+}
+
+fn cmd_layers(api: &OverloadAPI, source: &CommandSource) -> Vec<Text> {
+    if !has_perm(api, source, PERM_MAP_USE) {
+        return vec![red(format!(
+            "Недостаточно прав: нужно право {PERM_MAP_USE}."
+        ))];
+    }
+    if !is_enabled() {
+        return vec![map_disabled()];
+    }
+    let markers = api.map_markers();
+    let regions = api.map_regions();
+    let mut layers: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for marker in &markers {
+        layers.entry(marker.layer.clone()).or_default().0 += 1;
+    }
+    for region in &regions {
+        layers.entry(region.layer.clone()).or_default().1 += 1;
+    }
+    if layers.is_empty() {
+        return vec![yellow("Слоёв карты пока нет.")];
+    }
+    let mut lines = vec![yellow(format!("Слои карты ({}):", layers.len()))];
+    for (layer, (marker_count, region_count)) in layers {
+        lines.push(plain(format!(
+            " - {layer}: маркеров {marker_count}, регионов {region_count}"
+        )));
+    }
+    lines
+}
+
+fn cmd_set_hidden(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    source: &CommandSource,
+    hidden: bool,
+) -> Vec<Text> {
+    if !has_perm(api, source, PERM_MAP_PRIVACY) {
+        return vec![red(format!(
+            "Недостаточно прав: нужно право {PERM_MAP_PRIVACY}."
+        ))];
+    }
+    let Some(uuid) = player_uuid(source) else {
+        return vec![red("Команда доступна только игроку.")];
+    };
+    if !is_enabled() {
+        return vec![map_disabled()];
+    }
+    let db = match api.storage() {
+        Ok(db) => db,
+        Err(error) => return vec![red(format!("Хранилище недоступно: {error}"))],
+    };
+    if let Err(error) = db.set_map_hidden(uuid, hidden) {
+        return vec![red(format!("Не удалось сохранить настройку карты: {error}"))];
+    }
+    {
+        let mut state = state();
+        if hidden {
+            state.hidden_players.insert(uuid);
+        } else {
+            state.hidden_players.remove(&uuid);
+        }
+    }
+    let _ = host;
+    vec![if hidden {
+        green("Вы скрыты на карте мира.")
+    } else {
+        green("Вы снова видны на карте мира.")
+    }]
+}
+
+fn cmd_render(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    source: &CommandSource,
+) -> Vec<Text> {
+    if !has_perm(api, source, PERM_MAP_ADMIN) {
+        return vec![red(format!(
+            "Недостаточно прав: нужно право {PERM_MAP_ADMIN}."
+        ))];
+    }
+    let Some(uuid) = player_uuid(source) else {
+        return vec![red("Команда доступна только игроку.")];
+    };
+    if !is_enabled() {
+        return vec![map_disabled()];
+    }
+    let Some((dim, px, _py, pz)) = player_position(host, uuid) else {
+        return vec![red("Игрок не в сети.")];
+    };
+    let (cx, cz) = player_chunk(px, pz);
+    mark_dirty_with_priority(&dim, cx, cz, true);
+    state().next_render = Instant::now();
+    vec![green(format!(
+        "Чанк ({cx}, {cz}) в {dim} поставлен в очередь перерендера."
+    ))]
+}
+
+// --- ai_api read helpers -------------------------------------------------------------------
+
+/// `GET /api/v1/map/meta` payload.
+pub(crate) fn api_meta_json(api: &OverloadAPI) -> Value {
+    let (config, tracked_players, dirty_len, dimensions) = {
+        let state = state();
+        (
+            state.config.clone(),
+            state.players.len(),
+            state.dirty.len(),
+            state.dimensions.clone(),
+        )
+    };
+    let markers = api.map_markers();
+    let regions = api.map_regions();
+    let mut layers: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for marker in &markers {
+        layers.entry(marker.layer.clone()).or_default().0 += 1;
+    }
+    for region in &regions {
+        layers.entry(region.layer.clone()).or_default().1 += 1;
+    }
+    let layers_json: Vec<Value> = layers
+        .into_iter()
+        .map(|(layer, (marker_count, region_count))| {
+            json!({ "layer": layer, "markers": marker_count, "regions": region_count })
+        })
+        .collect();
+    let (tile_total, tiles_by_dim) = if config.enabled {
+        match api.storage() {
+            Ok(db) => (
+                db.map_tiles_count().unwrap_or(0),
+                db.map_tiles_by_dim().unwrap_or_default(),
+            ),
+            Err(_) => (0, Vec::new()),
+        }
+    } else {
+        (0, Vec::new())
+    };
+    let mut dims: BTreeSet<String> = dimensions.into_iter().collect();
+    for (dim, _count) in &tiles_by_dim {
+        dims.insert(dim.clone());
+    }
+    for marker in &markers {
+        dims.insert(marker.dim.clone());
+    }
+    for region in &regions {
+        dims.insert(region.dim.clone());
+    }
+    let mut by_dim = serde_json::Map::new();
+    for (dim, count) in &tiles_by_dim {
+        by_dim.insert(dim.clone(), json!(count));
+    }
+    json!({
+        "enabled": config.enabled,
+        "settings": {
+            "render_interval_ms": config.render_interval_ms,
+            "max_chunks_per_tick": config.max_chunks_per_tick,
+            "show_players": config.show_players,
+            "hide_unauthenticated": config.hide_unauthenticated,
+            "default_zoom": config.default_zoom,
+            "tile_storage": config.tile_storage
+        },
+        "dimensions": dims.into_iter().collect::<Vec<_>>(),
+        "layers": layers_json,
+        "tiles_rendered": tile_total,
+        "tiles": { "total": tile_total, "by_dimension": Value::Object(by_dim) },
+        "queue": { "dirty": dirty_len },
+        "players_tracked": tracked_players,
+        "markers": markers.len(),
+        "regions": regions.len()
+    })
+}
+
+/// `GET /api/v1/map/overlays?dim=&layer=` payload.
+pub(crate) fn api_overlays_json(
+    api: &OverloadAPI,
+    dim: Option<&str>,
+    layer: Option<&str>,
+) -> Value {
+    let (config, hidden, players) = {
+        let state = state();
+        (state.config.clone(), state.hidden_players.clone(), state.players.clone())
+    };
+    let markers: Vec<MapMarker> = api
+        .map_markers()
+        .into_iter()
+        .filter(|marker| {
+            dim.is_none_or(|dim| marker.dim.eq_ignore_ascii_case(dim))
+                && layer.is_none_or(|layer| marker.layer.eq_ignore_ascii_case(layer))
+        })
+        .collect();
+    let regions: Vec<MapRegion> = api
+        .map_regions()
+        .into_iter()
+        .filter(|region| {
+            dim.is_none_or(|dim| region.dim.eq_ignore_ascii_case(dim))
+                && layer.is_none_or(|layer| region.layer.eq_ignore_ascii_case(layer))
+        })
+        .collect();
+    let player_records: Vec<Value> = if config.enabled && config.show_players {
+        players
+            .into_iter()
+            .filter(|player| {
+                dim.is_none_or(|dim| player.dim.eq_ignore_ascii_case(dim))
+                    && (!config.hide_unauthenticated || player.authenticated)
+                    && !hidden.contains(&player.uuid)
+            })
+            .map(|player| {
+                let (cx, cz) = player_chunk(player.x, player.z);
+                json!({
+                    "uuid": uuid_key(player.uuid),
+                    "name": player.name,
+                    "dim": player.dim,
+                    "x": player.x,
+                    "y": player.y,
+                    "z": player.z,
+                    "cx": cx,
+                    "cz": cz,
+                    "authenticated": player.authenticated
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    json!({
+        "dim": dim,
+        "layer": layer,
+        "markers": markers,
+        "regions": regions,
+        "players": player_records,
+        "counts": {
+            "markers": markers.len(),
+            "regions": regions.len(),
+            "players": player_records.len()
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_api_registers_updates_and_removes_markers_and_regions() {
+        let api = OverloadAPI::new();
+        api.register_map_marker(MapMarker {
+            id: "spawn".into(),
+            layer: "system".into(),
+            dim: "minecraft:overworld".into(),
+            x: 10.0,
+            y: 64.0,
+            z: 20.0,
+            label: "Спавн".into(),
+            color: "#FFB300".into(),
+            icon: "spawn".into(),
+        });
+        api.register_map_marker(MapMarker {
+            id: "warp:market".into(),
+            layer: "warps".into(),
+            dim: "minecraft:overworld".into(),
+            x: 30.0,
+            y: 70.0,
+            z: -40.0,
+            label: "market".into(),
+            color: "#38BDF8".into(),
+            icon: "warp".into(),
+        });
+        assert_eq!(api.map_markers().len(), 2);
+        api.register_map_marker(MapMarker {
+            id: "spawn".into(),
+            layer: "system".into(),
+            dim: "minecraft:overworld".into(),
+            x: 11.0,
+            y: 65.0,
+            z: 21.0,
+            label: "Спавн".into(),
+            color: "#FFB300".into(),
+            icon: "spawn".into(),
+        });
+        assert_eq!(api.map_markers().len(), 2);
+        assert_eq!(api.map_markers()[0].x, 11.0);
+        api.register_map_region(MapRegion {
+            id: "clan:test".into(),
+            layer: "clans".into(),
+            dim: "minecraft:overworld".into(),
+            name: "Тестовый клан".into(),
+            chunks: vec![[5, -3], [6, -3]],
+            polygon: Vec::new(),
+            fill_color: "#22C55E33".into(),
+            border_color: "#22C55E".into(),
+            meta: json!({ "owner": "test" }),
+        });
+        let overlays = api_overlays_json(&api, Some("minecraft:overworld"), Some("clans"));
+        assert_eq!(overlays["counts"]["regions"], 1);
+        assert_eq!(overlays["regions"][0]["name"], "Тестовый клан");
+        assert_eq!(overlays["markers"].as_array().map(Vec::len), Some(0));
+        assert!(api.remove_map_marker("warp:market"));
+        assert!(!api.remove_map_marker("warp:market"));
+        assert!(api.remove_map_region("clan:test"));
+        assert!(api.map_regions().is_empty());
+    }
+}
+
+/// `GET /api/v1/map/tile?dim=&cx=&cz=` payload.
+pub(crate) fn api_tile_json(
+    api: &OverloadAPI,
+    dim: &str,
+    cx: i32,
+    cz: i32,
+) -> Result<Value, String> {
+    if !is_enabled() {
+        return Err("map is disabled".into());
+    }
+    let db = api.storage().map_err(|error| error.to_string())?;
+    let tile = db
+        .map_tile(dim, cx, cz)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("map tile {dim} ({cx}, {cz}) not found"))?;
+    let colors_hex: String = tile
+        .colors
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(json!({
+        "dim": tile.dim,
+        "cx": tile.cx,
+        "cz": tile.cz,
+        "version": tile.version,
+        "updated_at": tile.updated_at,
+        "size": 16,
+        "format": "rgba8_x_fastest+height_i16",
+        "colors_hex": colors_hex,
+        "heights": tile.heights
+    }))
+}
