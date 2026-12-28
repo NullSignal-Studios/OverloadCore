@@ -11,13 +11,13 @@ mod modules;
 use std::sync::{Arc, OnceLock};
 
 use mod_api::{
-    AttackEntityEvent, BlockChangedByEvent, BreakBlockEvent, ConnectionAcceptedEvent,
-    ContainerClickEvent, ContainerOpeningEvent, EntityInteractSpecificEvent, Flow, Hooks, HostSide,
-    ItemTossEvent, LeftClickBlockEvent, LevelHost, MenuClickedEvent, MenuClosedEvent,
-    PlayerClientLoadedWorldEvent, PlayerCommandEvent, PlayerCommandsSentEvent,
-    PlayerContainerCloseEvent, PlayerContainerOpenEvent, PlayerLeavingEvent,
-    PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerMoveEvent,
-    PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
+    AttackEntityEvent, BlockChangedByEvent, BreakBlockEvent, ClientInformationUpdatedEvent,
+    ConnectionAcceptedEvent, ContainerClickEvent, ContainerOpeningEvent,
+    EntityInteractSpecificEvent, Flow, Hooks, HostSide, ItemTossEvent, LeftClickBlockEvent,
+    LevelHost, MenuClickedEvent, MenuClosedEvent, PlayerClientLoadedWorldEvent, PlayerCommandEvent,
+    PlayerCommandsSentEvent, PlayerContainerCloseEvent, PlayerContainerOpenEvent,
+    PlayerLeavingEvent, PlayerLoginStartEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PlayerMoveEvent, PlayerPickItemEvent, PlayerSwapHandsEvent, RegisterCommandsEvent,
     ReplaceVanillaCommandsEvent, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent,
     ServerChatEvent, ServerHost, ServerStartedEvent, ServerStoppingEvent, ServerTickEvent,
     ServerTickPhase, ServerboundPacketEvent, TabCompleteEvent, UseItemOnBlockEvent,
@@ -43,6 +43,8 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::economy::ECONOMY,
             &crate::modules::essentials::ESSENTIALS,
             &crate::modules::protect::PROTECT,
+            &crate::modules::chat_filter::CHAT_FILTER,
+            &crate::modules::chat_translate::CHAT_TRANSLATE,
             &crate::modules::display::DISPLAY,
             &crate::modules::menus::MENUS,
             &crate::modules::shop::SHOP,
@@ -129,9 +131,18 @@ impl Hooks for OverloadCore {
 
     fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         crate::modules::essentials::on_player_logout(event.player);
+        crate::modules::chat_translate::on_player_logout(event.player);
         if let Some(rt) = runtime() {
             crate::modules::auth::on_player_logged_out(rt.api(), event.player, event.name);
         }
+    }
+
+    fn client_information_updated(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut ClientInformationUpdatedEvent<'_>,
+    ) {
+        crate::modules::chat_translate::on_client_information(event.player, &event.new.language);
     }
 
     fn player_client_loaded_world(
@@ -201,6 +212,7 @@ impl Hooks for OverloadCore {
         crate::modules::menus::register_commands(event);
         crate::modules::shop::register_commands(event);
         crate::modules::auction::register_commands(event);
+        crate::modules::chat_translate::register_commands(event);
     }
 
     fn replace_vanilla_commands(
@@ -269,7 +281,11 @@ impl Hooks for OverloadCore {
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
-        crate::modules::auction::run_mod_command(host, rt.api(), event)
+        let flow = crate::modules::auction::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        crate::modules::chat_translate::run_mod_command(host, rt.api(), event)
     }
 
     // --- virtual menus ----------------------------------------------------------------------

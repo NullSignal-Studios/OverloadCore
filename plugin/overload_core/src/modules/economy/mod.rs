@@ -4,7 +4,10 @@
 //! exact cents without floating point arithmetic.
 
 use std::{
-    sync::{LazyLock, Mutex, MutexGuard},
+    sync::{
+        LazyLock, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -151,12 +154,26 @@ pub struct EconomyModule;
 
 pub static ECONOMY: EconomyModule = EconomyModule;
 
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 impl OverloadModule for EconomyModule {
     fn name(&self) -> &'static str {
         "economy"
     }
 
     fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+        if !config.economy.enabled {
+            ENABLED.store(false, Ordering::Relaxed);
+            let mut wealth = wealth_state();
+            wealth.config.enabled = false;
+            wealth.next_run = Instant::now();
+            return Ok(());
+        }
+        ENABLED.store(true, Ordering::Relaxed);
         api.configure_currency(
             &config.economy.currency_name,
             &config.economy.currency_symbol,
@@ -166,6 +183,7 @@ impl OverloadModule for EconomyModule {
     }
 
     fn on_disable(&self, _api: &OverloadAPI) {
+        ENABLED.store(false, Ordering::Relaxed);
         wealth_state().next_run = Instant::now();
     }
 
@@ -175,6 +193,9 @@ impl OverloadModule for EconomyModule {
         api: &OverloadAPI,
         _config: &OverloadConfig,
     ) {
+        if !is_enabled() {
+            return;
+        }
         let due = {
             let mut state = wealth_state();
             if !state.config.enabled {
@@ -347,6 +368,17 @@ pub fn run_mod_command(
         return Flow::Continue;
     };
     let root = root.to_ascii_lowercase();
+    if !is_enabled()
+        && matches!(
+            root.as_str(),
+            "bal" | "balance" | "pay" | "eco" | "baltop"
+        )
+    {
+        let _ = host
+            .commands()
+            .feedback(colored("Модуль economy отключён в конфигурации.", "red"));
+        return Flow::Cancel;
+    }
     let lines = match root.as_str() {
         "bal" | "balance" => handle_balance(host, api, event.source, event.command),
         "pay" => handle_pay(host, api, event.source, event.command),

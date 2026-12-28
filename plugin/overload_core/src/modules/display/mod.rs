@@ -27,6 +27,7 @@ use crate::{
         config::{DisplayConfig, LoadResult, OverloadConfig},
         module::OverloadModule,
     },
+    modules::chat_translate::{self, Lookup},
 };
 
 const PERM_ADMIN: &str = "overload.display.admin";
@@ -40,6 +41,8 @@ struct DisplayState {
     last_list_names: HashMap<u128, Option<Text>>,
     /// Players who hid their own sidebar with `/sb`.
     sidebar_hidden: HashSet<u128>,
+    /// Chat messages waiting for background translations (delivery is polled every tick).
+    pending_chat: Vec<PendingChat>,
 }
 
 impl Default for DisplayState {
@@ -50,6 +53,7 @@ impl Default for DisplayState {
             known_players: HashSet::new(),
             last_list_names: HashMap::new(),
             sidebar_hidden: HashSet::new(),
+            pending_chat: Vec::new(),
         }
     }
 }
@@ -128,7 +132,9 @@ struct HeldItem {
     count: u32,
 }
 
+#[derive(Clone)]
 struct PlayerContext {
+    uuid: u128,
     name: String,
     prefix: String,
     group: String,
@@ -143,6 +149,16 @@ struct PlayerContext {
     z: i32,
     held: Option<HeldItem>,
     raw_message: String,
+}
+
+struct PendingChat {
+    ctx: PlayerContext,
+    protected_text: String,
+    originals: Vec<String>,
+    source_lang: String,
+    original_rendered: Text,
+    pending: Vec<(String, Vec<u128>)>,
+    deadline: Instant,
 }
 
 fn server_stats(api: &OverloadAPI, host: &dyn ServerHost) -> (usize, String) {
@@ -219,6 +235,7 @@ fn build_context(
         .unwrap_or_else(|| "default".to_owned());
     let ping = player.latency(host).unwrap_or(0).max(0);
     Some(PlayerContext {
+        uuid,
         name,
         prefix,
         group,
@@ -809,6 +826,10 @@ pub struct DisplayModule;
 
 pub static DISPLAY: DisplayModule = DisplayModule;
 
+pub fn is_enabled() -> bool {
+    state().config.enabled
+}
+
 impl OverloadModule for DisplayModule {
     fn name(&self) -> &'static str {
         "display"
@@ -821,6 +842,7 @@ impl OverloadModule for DisplayModule {
         state.known_players.clear();
         state.last_list_names.clear();
         state.sidebar_hidden.clear();
+        state.pending_chat.clear();
         Ok(())
     }
 
@@ -828,6 +850,7 @@ impl OverloadModule for DisplayModule {
         let mut state = state();
         state.known_players.clear();
         state.last_list_names.clear();
+        state.pending_chat.clear();
         state.next_update = Instant::now();
     }
 
@@ -837,6 +860,7 @@ impl OverloadModule for DisplayModule {
         api: &OverloadAPI,
         _config: &OverloadConfig,
     ) {
+        poll_pending_chat(host, api);
         let sessions = api.sessions().all();
         let current: HashSet<u128> = sessions.iter().map(|session| session.uuid).collect();
         let (config, hidden) = {
@@ -864,9 +888,12 @@ impl OverloadModule for DisplayModule {
 /// Formats public chat when `[display] chat_enabled` is on: prefix, clickable nick with hover,
 /// `[pos]`/`[coords]`, `[bal]`, `[item]` and `&` colour codes.
 ///
-/// Vanilla's player-chat decoration always wraps the event text with `<name> `, so the custom
-/// format is sent as a server broadcast (everyone + server log) and the wrapped vanilla line is
-/// cancelled instead of producing `<name> [VIP] name: message`.
+/// Pipeline: `chat_filter` runs first (mask/block/log_only, before any translation), then the
+/// optional `chat_translate` stage groups recipients by unique target language, protects message
+/// labels (`[pos]`, `[coords]`, `[bal]`, `[item]` -> `{0}`, `{1}`, ...), serves cached
+/// translations and requests missing ones on background threads. Vanilla's `<name> ` wrapper is
+/// cancelled and each recipient is messaged privately with the original or a translated variant
+/// carrying a gray `[from]` marker with the original text on hover.
 pub fn on_chat(
     host: &mut dyn ServerHost,
     api: &OverloadAPI,
@@ -880,14 +907,223 @@ pub fn on_chat(
         state.config.clone()
     };
     let (online, tps) = server_stats(api, host);
-    let Some(mut ctx) = build_context(host, api, event.player, event.username, online, &tps) else {
+    let Some(ctx) = build_context(host, api, event.player, event.username, online, &tps) else {
         return Flow::Continue;
     };
-    ctx.raw_message = event.raw_text.to_owned();
-    let formatted = render_template(&config.chat_format, &ctx, RenderMode::Chat);
-    let _ = host.messages().broadcast(formatted);
+    // 1. Chat filter before broadcasting and before translation.
+    let filtered = crate::modules::chat_filter::process(
+        host,
+        api,
+        event.player,
+        event.username,
+        event.raw_text,
+    );
+    if filtered.blocked {
+        event.replies.push(crate::modules::chat_filter::blocked_message());
+        event.cancelled = true;
+        return Flow::Cancel;
+    }
+    let original_text = filtered.text;
+    let original_rendered = render_chat_variant(&config, &ctx, &original_text, None);
+    // 2. Optional translation and per-recipient delivery.
+    deliver_chat(
+        host,
+        api,
+        &config,
+        &ctx,
+        &original_text,
+        original_rendered,
+    );
     event.cancelled = true;
     Flow::Cancel
+}
+
+fn render_chat_variant(
+    config: &DisplayConfig,
+    base_ctx: &PlayerContext,
+    raw_message: &str,
+    marker: Option<(&str, &Text)>,
+) -> Text {
+    let mut ctx = base_ctx.clone();
+    ctx.raw_message = raw_message.to_owned();
+    let rendered = render_template(&config.chat_format, &ctx, RenderMode::Chat);
+    match marker {
+        Some((from, original)) => append_translation_marker(rendered, from, original),
+        None => rendered,
+    }
+}
+
+fn append_translation_marker(mut text: Text, from_lang: &str, original: &Text) -> Text {
+    let mut hover = Text::literal(format!("Оригинал: {}", original.plain()));
+    hover.style.color = Some("#E5E7EB".to_owned());
+    let mut style = TextStyle::default();
+    style.color = Some("#6B7280".to_owned());
+    style.hover = Some(TextHover::Text(Box::new(hover)));
+    text.children
+        .push(Text::literal(format!(" [{from_lang}]")).with_style(style));
+    text
+}
+
+fn send_chat_to(host: &mut dyn ServerHost, recipients: &[u128], text: Text) {
+    for uuid in recipients {
+        if let Some(player) = host.player(*uuid) {
+            let _ = player.tell(host, text.clone());
+        }
+    }
+}
+
+fn deliver_chat(
+    host: &mut dyn ServerHost,
+    api: &OverloadAPI,
+    config: &DisplayConfig,
+    ctx: &PlayerContext,
+    original_text: &str,
+    original_rendered: Text,
+) {
+    let sessions = api.sessions().all();
+    let source_lang = chat_translate::source_language(api, ctx.uuid);
+    let can_translate = chat_translate::pipeline_ready()
+        && original_text.chars().count() <= chat_translate::max_length();
+    let mut original_recipients: Vec<u128> = Vec::new();
+    let mut translated_targets: Vec<(u128, Option<String>)> = Vec::new();
+    if can_translate {
+        for session in &sessions {
+            let target = chat_translate::target_language(api, session.uuid);
+            match &target {
+                Some(lang) if !lang.eq_ignore_ascii_case(&source_lang) => {
+                    translated_targets.push((session.uuid, target));
+                }
+                _ => original_recipients.push(session.uuid),
+            }
+        }
+    } else {
+        original_recipients = sessions.iter().map(|session| session.uuid).collect();
+    }
+    send_chat_to(host, &original_recipients, original_rendered.clone());
+    api.logger()
+        .info(host, format!("chat: {}", original_rendered.plain()));
+    if translated_targets.is_empty() {
+        return;
+    }
+    let groups = chat_translate::group_by_language(&translated_targets, &source_lang);
+    if groups.is_empty() {
+        return;
+    }
+    let (protected_text, originals) = chat_translate::protect_labels(original_text);
+    let mut missing: Vec<String> = Vec::new();
+    let mut pending: Vec<(String, Vec<u128>)> = Vec::new();
+    for (lang, recipients) in groups {
+        match chat_translate::lookup_translation(&protected_text, &lang) {
+            Lookup::Hit(translated) => {
+                let restored = chat_translate::restore_labels(&translated, &originals);
+                let variant = render_chat_variant(
+                    config,
+                    ctx,
+                    &restored,
+                    Some((&source_lang, &original_rendered)),
+                );
+                send_chat_to(host, &recipients, variant);
+            }
+            Lookup::Failed => {
+                send_chat_to(host, &recipients, original_rendered.clone());
+            }
+            Lookup::Miss | Lookup::Pending => {
+                if !missing.iter().any(|existing| existing == &lang) {
+                    missing.push(lang.clone());
+                }
+                pending.push((lang, recipients));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    if !missing.is_empty() {
+        chat_translate::request_translations(
+            protected_text.clone(),
+            source_lang.clone(),
+            missing,
+        );
+    }
+    let deadline = Instant::now()
+        + Duration::from_millis(chat_translate::timeout_ms().saturating_add(200).max(100));
+    state().pending_chat.push(PendingChat {
+        ctx: ctx.clone(),
+        protected_text,
+        originals,
+        source_lang,
+        original_rendered,
+        pending,
+        deadline,
+    });
+}
+
+fn poll_pending_chat(host: &mut dyn ServerHost, api: &OverloadAPI) {
+    let pending = {
+        let mut state = state();
+        if state.pending_chat.is_empty() {
+            return;
+        }
+        std::mem::take(&mut state.pending_chat)
+    };
+    let config = {
+        let state = state();
+        state.config.clone()
+    };
+    let _ = api;
+    let now = Instant::now();
+    let mut keep = Vec::new();
+    for item in pending {
+        let PendingChat {
+            ctx,
+            protected_text,
+            originals,
+            source_lang,
+            original_rendered,
+            pending,
+            deadline,
+        } = item;
+        let expired = now >= deadline;
+        let mut waiting: Vec<(String, Vec<u128>)> = Vec::new();
+        for (lang, recipients) in pending {
+            match chat_translate::lookup_translation(&protected_text, &lang) {
+                Lookup::Hit(translated) => {
+                    let restored = chat_translate::restore_labels(&translated, &originals);
+                    let variant = render_chat_variant(
+                        &config,
+                        &ctx,
+                        &restored,
+                        Some((&source_lang, &original_rendered)),
+                    );
+                    send_chat_to(host, &recipients, variant);
+                }
+                Lookup::Failed => {
+                    send_chat_to(host, &recipients, original_rendered.clone());
+                }
+                Lookup::Miss | Lookup::Pending => {
+                    if expired {
+                        send_chat_to(host, &recipients, original_rendered.clone());
+                    } else {
+                        waiting.push((lang, recipients));
+                    }
+                }
+            }
+        }
+        if !waiting.is_empty() {
+            keep.push(PendingChat {
+                ctx,
+                protected_text,
+                originals,
+                source_lang,
+                original_rendered,
+                pending: waiting,
+                deadline,
+            });
+        }
+    }
+    if !keep.is_empty() {
+        state().pending_chat.extend(keep);
+    }
 }
 
 // --- command tree filtering and completions ------------------------------------------------
@@ -907,26 +1143,49 @@ pub fn on_player_commands_sent(api: &OverloadAPI, event: &mut PlayerCommandsSent
         return;
     }
     event.names.retain(|name| match name.to_ascii_lowercase().as_str() {
-        "perm" => api.has_permission(uuid, "overload.perm.admin"),
-        "eco" => api.has_permission(uuid, "overload.economy.admin"),
+        "perm" => {
+            crate::modules::perms::is_enabled() && api.has_permission(uuid, "overload.perm.admin")
+        }
+        "eco" => {
+            crate::modules::economy::is_enabled()
+                && api.has_permission(uuid, "overload.economy.admin")
+        }
         "co" => {
             api.has_permission(uuid, "overload.protect.admin")
                 || api.has_permission(uuid, "overload.protect.inspect")
                 || api.has_permission(uuid, "overload.protect.lookup")
                 || api.has_permission(uuid, "overload.protect.rollback")
         }
-        "display" | "tab" => api.has_permission(uuid, "overload.display.admin"),
-        "menu" | "hub" => api.has_permission(uuid, "overload.menus.use"),
+        "display" | "tab" => {
+            is_enabled() && api.has_permission(uuid, "overload.display.admin")
+        }
+        "menu" | "hub" => {
+            crate::modules::menus::is_enabled()
+                && api.has_permission(uuid, "overload.menus.use")
+        }
         "shop" => {
-            api.has_permission(uuid, "overload.shop.use")
-                || api.has_permission(uuid, "overload.shop.admin")
+            crate::modules::shop::is_enabled()
+                && (api.has_permission(uuid, "overload.shop.use")
+                    || api.has_permission(uuid, "overload.shop.admin"))
         }
         "ah" => {
-            api.has_permission(uuid, "overload.auction.use")
-                || api.has_permission(uuid, "overload.auction.sell")
+            crate::modules::auction::is_enabled()
+                && (api.has_permission(uuid, "overload.auction.use")
+                    || api.has_permission(uuid, "overload.auction.sell"))
         }
-        "setspawn" => api.has_permission(uuid, "overload.essentials.setspawn"),
-        "setwarp" | "delwarp" => api.has_permission(uuid, "overload.essentials.warp.admin"),
+        "lang" => api.has_permission(uuid, "overload.chat.lang"),
+        "setspawn" => {
+            crate::modules::essentials::is_enabled()
+                && api.has_permission(uuid, "overload.essentials.setspawn")
+        }
+        "spawn" | "sethome" | "home" | "delhome" | "homes" | "warp" | "warps" | "tpa"
+        | "tpaccept" | "tpdeny" | "msg" | "w" | "tell" => {
+            crate::modules::essentials::is_enabled()
+        }
+        "setwarp" | "delwarp" => {
+            crate::modules::essentials::is_enabled()
+                && api.has_permission(uuid, "overload.essentials.warp.admin")
+        }
         _ => true,
     });
 }
@@ -1006,6 +1265,18 @@ pub fn on_tab_complete(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut
 
     match (root, context.len()) {
         (Some("menu" | "hub"), _) => {}
+        (Some("lang"), 1) => {
+            if api.has_permission(uuid, "overload.chat.lang") {
+                prefix_candidates(
+                    ["auto", "off", "ru", "en", "sv", "uk", "de", "fr", "es", "pl"]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    "Язык перевода сообщений",
+                    true,
+                );
+            }
+        }
         (Some("shop"), 1) => {
             if api.has_permission(uuid, "overload.shop.admin") {
                 prefix_candidates(vec!["reload".to_owned()], "Перечитать каталог магазина", true);

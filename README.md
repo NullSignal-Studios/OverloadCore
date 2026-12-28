@@ -1,12 +1,13 @@
 # OverloadCore
 
 Модульный серверный нативный мод (`.hmod`) для **Horizon Server 26.4.1** (Minecraft Java Edition 26.4.1).
-Ядро с реестром модулей и двенадцать модулей: `auth` (регистрация/вход), `perms` (группы и права),
+Ядро с реестром модулей и четырнадцать модулей: `auth` (регистрация/вход), `perms` (группы и права),
 `economy` (целые центы и атомарные переводы), `essentials` (спавн, дома, варпы, tpa, ЛС и префиксы),
 `protect` (асинхронный блок-лог, поиск, откат и восстановление), `display` (Tab, sidebar и
 интерактивный чат), `menus` (виртуальные GUI-меню и `/menu`), `shop` (серверный магазин `/shop`),
-`auction` (аукцион игроков `/ah`), `ai_api` (локальный Control Plane и MCP stdio-мост), `antibot`
-(лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
+`auction` (аукцион игроков `/ah`), `chat_filter` (настраиваемый фильтр чата), `chat_translate`
+(опциональный переводчик сообщений и `/lang`), `ai_api` (локальный Control Plane и MCP stdio-мост),
+`antibot` (лимиты подключений) и `antigrief` (антиспам чата, команд, пакетов и кликов).
 
 | Параметр | Значение |
 | --- | --- |
@@ -316,6 +317,47 @@
   count диапазоном 1..99 (стак игрока всегда в этих пределах), а иконка лота показывает исходный
   count; кастомные GUI-модели/анимации не используются, только ванильные слоты, custom_name и lore.
 
+### `chat_filter` — настраиваемый фильтр чата
+- **Секция `[chat_filter]`:** `enabled = true`, `mode = "mask"` (`mask` — замена совпавшего слова
+  на `mask_char`, `block` — отмена отправки с сообщением игроку, `log_only` — только запись в
+  `audit_log`/лог сервера), `bypass_permission = "overload.chat.filter_bypass"`, компактный
+  `blocked_words = [...]`, `mask_char = "*"`.
+- **Нормализация:** нижний регистр, `ё → е`, типовые замены (`0→o`, `1→i`, `3→e`, `4→a`, `5→s`,
+  `7→t`, `@→a`, `$→s`, `!→i`), удаление неалфавитно-цифровых символов внутри токена и схлопывание
+  повторяющихся символов (`прииивет` → `привет`, `f.u.c.k` → `fuck`, `хуууй` → `хуй`). Совпадение —
+  по префиксу нормализованного слова, чтобы ловить словоформы (`хуйня`, `fucking`) и не задевать
+  посторонние слова (`дебаты`).
+- **Пайплайн:** вызывается в `display::on_chat` **до** отправки и **до** перевода; заблокированное
+  сообщение не уходит в переводчик. Срабатывания пишутся в `audit_log` (`kind = 'chat_filter'`,
+  `mode`, `matched`, фрагмент сообщения) и в лог сервера. Игроки с `bypass_permission` (включая
+  `admin` с `*`) фильтр обходят.
+
+### `chat_translate` — опциональный переводчик сообщений
+- **Секция `[chat_translate]`:** по умолчанию **строго выключен** (`enabled = false`,
+  `provider = "none"`, `endpoint = ""`, `api_key = ""`, `timeout_ms = 800`,
+  `cache_ttl_seconds = 86400`, `max_length = 200`, `default_lang = "en"`).
+- **Архитектура:** trait `Translator` с адаптерами `none` (заглушка), `mock` (детерминированный
+  локальный для тестов/проверки пайплайна), `libretranslate`/`http` (plain-HTTP POST к
+  `/translate`; HTTPS не поддерживается без TLS-зависимостей — при недоступном/некорректном
+  провайдере игроки получают оригинал). `api_key` маскируется как `***` в `GET /api/v1/config` и
+  сохраняется при `PATCH`, если передан `***`.
+- **Язык игрока:** Horizon 26.4.1 отдаёт локаль клиента в хуке `client_information_updated`
+  (`ClientInfo.language`, например `ru_ru` → `ru`) — она используется как fallback для `/lang auto`.
+  Команда `/lang [code]` (право `overload.chat.lang`, выдано группе `default`) сохраняет выбор в
+  таблицу SQLite `chat_lang` и кэш `uuid -> lang` в памяти; поддерживаются `auto`, `off` и коды из
+  2–5 латинских букв (`ru`, `sv`, `en`, `uk`, ...); `/lang` без аргумента показывает текущий выбор,
+  локаль клиента, эффективный язык и состояние переводчика. Команда доступна и при выключенном
+  переводчике (настройка сохранится на будущее).
+- **Пайплайн перевода:** строго после `chat_filter`; метки `[pos]`, `[coords]`, `[bal]`, `[item]`
+  временно заменяются на `{0}`, `{1}`, ... и восстанавливаются после перевода. Получатели
+  группируются по уникальным целевым языкам, не совпадающим с языком отправителя (10 игроков на
+  3 языках → не более 3 запросов); кэш в памяти по ключу `(FNV-1a hash текста, target_lang)` с TTL
+  `cache_ttl_seconds` (ошибки кэшируются на 5 с). Сетевые вызовы идут в фоновом потоке
+  `overload-chat-translate`; игровой поток не ждёт сеть, результат забирается в `on_tick`, а по
+  истечении `timeout_ms` (+200 мс) или при ошибке/выключенном провайдере отправляется оригинал.
+  Переведённая строка получает серую пометку `[%from%]` с hover-подсказкой оригинала; сообщения
+  длиннее `max_length` не переводятся.
+
 ### `ai_api` — локальный Control Plane для ИИ-агентов
 - **Транспорт:** лёгкий HTTP/1.1 сервер на `std::net::TcpListener` в фоновом потоке
   `overload-ai-api` (без веб-фреймворков, только `std` + `serde_json`). Слушает **только loopback**
@@ -410,6 +452,8 @@ OverloadCore/
 │           ├── shop/             mod.rs (GUI категорий/сделки, /shop reload), catalog.rs (shop.toml),
 │           │                     craft_guard.rs (анти-арбитраж по нативным рецептам), default_shop.toml
 │           ├── auction/mod.rs    auction_listings, /ah, /ah sell, /ah cancel, налог и истечение
+│           ├── chat_filter/mod.rs настраиваемый фильтр чата (mask/block/log_only, обход по праву)
+│           ├── chat_translate/   Translator trait, /lang, SQLite chat_lang, кэш, метки, async-пайплайн
 │           ├── ai_api/mod.rs     локальный HTTP Control Plane /api/v1 и очередь серверных задач
 │           ├── antibot/mod.rs
 │           └── antigrief/mod.rs
@@ -427,8 +471,12 @@ OverloadCore/
 
 Файл: `config/overload_core/config.toml` в папке инстанса сервера (рядом с `server.toml`).
 Horizon отдаёт моду только его собственные пути в `config/` (`config/<mod id>/...`), поэтому
-`config/config.toml` отклоняется движком. Файл создаётся при первом запуске, изменения применяются
-после перезапуска сервера.
+`config/config.toml` отклоняется движком. Файл создаётся при первом запуске (компактно, с явным
+`enabled` для каждого модуля), изменения применяются после перезапуска сервера (часть секций
+поддерживает горячий reload). Второстепенные файлы создаются лениво только при первом включении
+модуля: `config/overload_core/shop.toml` появляется только при `[shop] enabled = true` (если файл
+уже есть — он не перезаписывается); выключенные `protect`, `ai_api`, `shop`, `chat_translate` и др.
+не запускают фоновые потоки и не создают лишних файлов.
 
 ```toml
 log_events = true                # писать события в таблицу audit_log
@@ -463,9 +511,11 @@ enabled = true
 [antigrief.clicks]   enabled = true; max_clicks_per_second = 12
 
 [perms]
+enabled = true                   # явный флаг для каждого модуля
 bootstrap_admins = []            # ники, проходящие все проверки (первый админ)
 
 [essentials]
+enabled = true
 max_homes = 3                    # лимит домов (обход: overload.essentials.homes.unlimited)
 tpa_timeout_secs = 60            # время жизни запроса /tpa
 teleport_cooldown_secs = 5       # кулдаун телепортов (обход: overload.essentials.cooldown.bypass)
@@ -509,6 +559,7 @@ chat_enabled = true
 chat_format = "%prefix% &#E5E7EB%player% &#6B7280› &#F3F4F6%message%"
 
 [economy]
+enabled = true
 currency_name = "монет"         # валюта словами, если currency_symbol пустой
 currency_symbol = "$"           # символ валюты
 symbol_position = "prefix"      # "prefix" ($100.50) или "suffix" (100.50$)
@@ -551,6 +602,23 @@ listing_duration_hours = 48
 tax_percent = 5.0               # комиссия с продавца, 0..100
 min_price = 1.0
 max_price = 1000000.0
+
+[chat_filter]
+enabled = true
+mode = "mask"                   # "mask" | "block" | "log_only"
+bypass_permission = "overload.chat.filter_bypass"
+blocked_words = ["хуй", "пизд", "бляд", "сука", "fuck", "shit", ...]  # компактный стартовый список
+mask_char = "*"
+
+[chat_translate]
+enabled = false                 # переводчик строго выключен по умолчанию
+provider = "none"               # "none" | "mock" | "libretranslate" | "http"
+endpoint = ""                   # например http://127.0.0.1:5000/translate
+api_key = ""                    # маскируется в ai_api как ***
+timeout_ms = 800
+cache_ttl_seconds = 86400
+max_length = 200
+default_lang = "en"
 
 [ai_api]
 enabled = false                 # локальный Control Plane по умолчанию выключен
@@ -830,7 +898,28 @@ Remove-NetFirewallRule -DisplayName "OverloadCore Horizon Server (TCP 25565)"
   `NoPerms` `10000 → 9000` (1000 центов), `PosTester` (группа `admin` с `*` → право
   `overload.economy.tax_exempt`) остался `49062`; в `eco_transactions` две записи `withdraw` с
   `reason = 'wealth_tax'`, в `audit_log` — `wealth_tax: accounts=2 total_cents=1508`, в лог сервера —
-  `wealth_tax: списано $15.08 с 2 счетов`.
+  `wealth_tax: списано $15.08 с 2 счетов`;
+- Sprint 8 (полировка v1.0.0): `cargo test --lib` — 7/7 (нормализация фильтра, защита/восстановление
+  меток, группировка 10 игроков на 3 языка, TTL/ошибки кэша, mock/none провайдеры, коды `/lang`);
+  чистый `config.toml` — 165 строк/5585 байт с явным `enabled` у всех 14 модулей, `shop.toml`
+  создан лениво при `[shop] enabled = true` (7 категорий, 315 товаров), а при `enabled = false`
+  не создаётся; существующий `shop.toml` с маркером не перезаписан; `chat_filter`: в `mask`
+  `NoPerms` написал `прииивет хуууй мир` → у обоих `прииивет ***** мир` (audit `mode=mask
+  matched=[хуй]`), `f.u.c.k this` → `******* this`; `admin` `PosTester` (право
+  `overload.chat.filter_bypass` через `*`) прошёл без маски; `block` — `NoPerms` получил
+  `Сообщение заблокировано фильтром чата.`, `PosTester` сообщение не получил; `log_only` — сообщение
+  доставлено без маски и записано в `audit_log`/лог; заблокированное `fuck [bal]` не ушло в
+  перевод; `/lang` без аргумента показал локаль клиента `en` (хук `client_information_updated`),
+  `/lang sv` сохранился в `chat_lang`; с `provider = "mock"`: `PosTester` (`/lang ru`) отправил
+  `привет [bal] и [pos] и [item]` — он получил оригинал `привет [$500.00] и [⌖ 88, 138, -44] и
+  [пустая рука]`, а `NoPerms` (`/lang sv`) — `[mock:sv] привет [$500.00] и [⌖ 88, 138, -44] и
+  [пустая рука] [ru]`; повторная отправка пришла из кэша; при недоступном `http://127.0.0.1:9`
+  провайдер вернулся оригинал без зависания (~0.7 с с учётом ctl), при `enabled = false` — оригинал
+  сразу; `/lang auto` дал `[en]`-пометку, `/lang off` — оригинал без пометки;
+- `ai_api` (Sprint 8): слушал только `127.0.0.1:8787`; попытка `bind = "0.0.0.0:8787"` отклонена
+  (`not loopback`), порт не открыт; `/schema` и `/config` содержат `chat_filter` и `chat_translate`,
+  `chat_translate.api_key` в ответе `***`, реальный ключ на диске сохраняется при PATCH `***` и
+  очищается явным `""`; без токена `401`, read-токен на PATCH — `403`, `POST /config` — `405`.
 
 ## Git и GitHub
 

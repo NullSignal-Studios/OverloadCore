@@ -17,6 +17,10 @@
   В `test-server/` отслеживаются только `server.toml`, `start.bat`, `start.sh`, `prepare-engine.ps1`, `eula.txt`.
 - Конфиг мода — `config/overload_core/config.toml` (Horizon отдаёт моду только его папку `config/<mod id>/`;
   путь `config/config.toml` отклоняется с `ConfigFileError::NotOwned`). Данные — `horizon-mod-data/overload_core/`.
+  `config.toml` генерируется компактно с явным `enabled` у каждого модуля; второстепенные файлы
+  (например `config/overload_core/shop.toml`) создаются лениво только при включённом модуле и не
+  перезаписываются, если уже существуют. Выключенные модули не запускают фоновые потоки (protect
+  writer, ai_api HTTP, shop catalog, chat-translate workers).
 
 ## Структура
 - `plugin/overload_core/src/lib.rs` — единственный `impl Hooks`; тонкая маршрутизация событий Horizon в ядро.
@@ -67,6 +71,17 @@
   `Database::auction_buy` (`BEGIN IMMEDIATE`: status active, не свой лот, списание/начисление с
   налогом, `sold`, две `eco_transactions`), выдача предмета в `host.transaction`; истечение раз в
   5 с, возврат через `returned`, оффлайн-уведомление продавца (`seller_notified`).
+- `src/modules/chat_filter/` — настраиваемый фильтр чата (`[chat_filter]`: `mask`/`block`/`log_only`,
+  `bypass_permission`, `blocked_words`, `mask_char`); нормализация (регистр, `ё→е`, leet-замены,
+  схлопывание повторов, префиксное совпадение); `audit_log` `chat_filter` + лог; вызывается из
+  `display::on_chat` до отправки и до перевода.
+- `src/modules/chat_translate/` — опциональный переводчик (`[chat_translate]`, по умолчанию
+  `enabled=false`, `provider="none"`); trait `Translator` (`NoneTranslator`, `MockTranslator`,
+  plain-HTTP `HttpTranslator`), `/lang [code]` (`overload.chat.lang`, SQLite `chat_lang` + кэш
+  `uuid -> lang`), fallback по `client_information_updated` (`ClientInfo.language`), защита меток
+  `[pos]/[coords]/[bal]/[item]` через `{0}`, группировка по уникальным целевым языкам, кэш
+  `(hash, target)` с TTL, фоновые потоки `overload-chat-translate`, доставка через `display::on_tick`;
+  `api_key` маскируется в `ai_api`.
 - `src/modules/ai_api/` — локальный loopback-only HTTP/1.1 Control Plane (`/api/v1/*`, bearer-токены
   и скоупы `read|investigate|config|actions`) в потоке `overload-ai-api`; запросы к `ServerHost`
   (status, PATCH конфига, tools) идут через очередь и исполняются в `on_tick`. `PATCH /config`

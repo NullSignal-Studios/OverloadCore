@@ -47,6 +47,7 @@ struct TpaRequest {
 }
 
 struct EssentialsState {
+    enabled: bool,
     max_homes: usize,
     tpa_timeout: Duration,
     teleport_cooldown: Duration,
@@ -58,6 +59,7 @@ struct EssentialsState {
 impl Default for EssentialsState {
     fn default() -> Self {
         Self {
+            enabled: true,
             max_homes: 3,
             tpa_timeout: Duration::from_secs(60),
             teleport_cooldown: Duration::from_secs(5),
@@ -65,6 +67,10 @@ impl Default for EssentialsState {
             requests: HashMap::new(),
         }
     }
+}
+
+pub fn is_enabled() -> bool {
+    state().enabled
 }
 
 static STATE: LazyLock<Mutex<EssentialsState>> =
@@ -93,6 +99,7 @@ impl OverloadModule for EssentialsModule {
 
     fn on_enable(&self, _api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
         let mut state = state();
+        state.enabled = config.essentials.enabled;
         state.max_homes = config.essentials.max_homes;
         state.tpa_timeout = Duration::from_secs(config.essentials.tpa_timeout_secs.max(1));
         state.teleport_cooldown = Duration::from_secs(config.essentials.teleport_cooldown_secs);
@@ -103,6 +110,7 @@ impl OverloadModule for EssentialsModule {
 
     fn on_disable(&self, _api: &OverloadAPI) {
         let mut state = state();
+        state.enabled = false;
         state.last_teleport.clear();
         state.requests.clear();
     }
@@ -115,6 +123,9 @@ impl OverloadModule for EssentialsModule {
     ) {
         let now = Instant::now();
         let mut state = state();
+        if !state.enabled {
+            return;
+        }
         prune_requests_locked(&mut state, now);
         let keep = state.teleport_cooldown.max(Duration::from_secs(60));
         state
@@ -307,6 +318,32 @@ pub fn run_mod_command(
         return Flow::Continue;
     };
     let root = root.to_ascii_lowercase();
+    if !state().enabled
+        && matches!(
+            root.as_str(),
+            "setspawn"
+                | "spawn"
+                | "sethome"
+                | "home"
+                | "delhome"
+                | "homes"
+                | "setwarp"
+                | "delwarp"
+                | "warp"
+                | "warps"
+                | "tpa"
+                | "tpaccept"
+                | "tpdeny"
+                | "msg"
+                | "w"
+                | "tell"
+        )
+    {
+        let _ = host
+            .commands()
+            .feedback(colored("Модуль essentials отключён в конфигурации.", "red"));
+        return Flow::Cancel;
+    }
     let lines = match root.as_str() {
         "setspawn" => cmd_setspawn(host, api, event.source),
         "spawn" => cmd_spawn(host, api, event.source),
@@ -875,6 +912,9 @@ fn cmd_msg(
 
 /// Adds the player's permission prefix in front of their public chat message.
 pub fn on_chat(api: &OverloadAPI, event: &mut ServerChatEvent<'_>) {
+    if !state().enabled {
+        return;
+    }
     let Some(prefix) = api.get_prefix(event.player) else {
         return;
     };

@@ -4,6 +4,8 @@
 //! The API (`OverloadAPI::has_permission` / `get_prefix`) serves hot-path checks from the
 //! in-memory cache; every mutation here invalidates that cache.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use mod_api::{
     Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow, RegisterCommandsEvent,
     RunModCommandEvent, ServerHost, Text,
@@ -23,12 +25,24 @@ pub struct PermsModule;
 
 pub static PERMS: PermsModule = PermsModule;
 
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 impl OverloadModule for PermsModule {
     fn name(&self) -> &'static str {
         "perms"
     }
 
     fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+        if !config.perms.enabled {
+            ENABLED.store(false, Ordering::Relaxed);
+            api.permissions().invalidate();
+            return Ok(());
+        }
+        ENABLED.store(true, Ordering::Relaxed);
         api.permissions().configure(&config.perms.bootstrap_admins);
         let db = api.storage().map_err(|error| error.to_string())?;
         db.seed_permission_defaults().map_err(|error| error.to_string())?;
@@ -37,6 +51,7 @@ impl OverloadModule for PermsModule {
     }
 
     fn on_disable(&self, api: &OverloadAPI) {
+        ENABLED.store(false, Ordering::Relaxed);
         api.permissions().invalidate();
     }
 }
@@ -119,6 +134,12 @@ pub fn run_mod_command(
     };
     if !root.eq_ignore_ascii_case("perm") {
         return Flow::Continue;
+    }
+    if !is_enabled() {
+        let _ = host
+            .commands()
+            .feedback(colored("Модуль perms отключён в конфигурации.", "red"));
+        return Flow::Cancel;
     }
     let allowed = is_admin(api, event.source);
     let mutates = event.command.literals.iter().any(|literal| {

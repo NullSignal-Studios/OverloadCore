@@ -692,6 +692,17 @@ fn masked_config_json(config: &OverloadConfig) -> Value {
             }
         }
     }
+    if let Some(api_key) = value
+        .pointer("/chat_translate/api_key")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        if !api_key.is_empty() {
+            if let Some(slot) = value.pointer_mut("/chat_translate/api_key") {
+                *slot = Value::String("***".into());
+            }
+        }
+    }
     value
 }
 
@@ -820,9 +831,11 @@ fn schema_json() -> Value {
             }
         },
         "config": config,
-        "config_sections": ["auth", "antibot", "antigrief", "perms", "essentials", "protect", "display", "economy", "menus", "shop", "auction", "ai_api"],
+        "config_sections": ["auth", "antibot", "antigrief", "perms", "essentials", "protect", "display", "economy", "menus", "shop", "auction", "chat_filter", "chat_translate", "ai_api"],
         "config_notes": {
             "ai_api": "read-only via API; token values are always masked and preserved on PATCH",
+            "chat_filter": "blocked_words and matching settings are returned as configured; bypass_permission is a permission node",
+            "chat_translate": "api_key is masked as *** in GET /config and preserved on PATCH unless explicitly replaced",
             "log_events": "top-level boolean"
         }
     })
@@ -1449,6 +1462,16 @@ fn handle_config_patch(
             .as_object_mut()
             .ok_or_else(|| ApiError::BadRequest(format!("config key `{key}` is not a section")))?;
         merge_json_object(target_section, patch_section, key)?;
+    }
+    // A masked api_key value from a read response must not overwrite the real secret.
+    if base
+        .pointer("/chat_translate/api_key")
+        .and_then(Value::as_str)
+        == Some("***")
+    {
+        if let Some(slot) = base.pointer_mut("/chat_translate/api_key") {
+            *slot = Value::String(current.chat_translate.api_key.clone());
+        }
     }
     let new_config: OverloadConfig = serde_json::from_value(base)
         .map_err(|error| ApiError::BadRequest(format!("invalid config value: {error}")))?;

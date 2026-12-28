@@ -58,6 +58,10 @@ fn state() -> MutexGuard<'static, MenusState> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+pub fn is_enabled() -> bool {
+    state().config.enabled
+}
+
 fn red(message: impl Into<String>) -> Text {
     colored(message, "red")
 }

@@ -5,6 +5,8 @@ pub mod antibot;
 pub mod antigrief;
 pub mod auction;
 pub mod auth;
+pub mod chat_filter;
+pub mod chat_translate;
 pub mod display;
 pub mod economy;
 pub mod essentials;

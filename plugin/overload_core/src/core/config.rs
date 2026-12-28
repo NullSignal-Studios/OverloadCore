@@ -28,6 +28,8 @@ pub struct OverloadConfig {
     pub menus: MenusConfig,
     pub shop: ShopConfig,
     pub auction: AuctionConfig,
+    pub chat_filter: ChatFilterConfig,
+    pub chat_translate: ChatTranslateConfig,
     pub ai_api: AiApiConfig,
 }
 
@@ -46,7 +48,78 @@ impl Default for OverloadConfig {
             menus: MenusConfig::default(),
             shop: ShopConfig::default(),
             auction: AuctionConfig::default(),
+            chat_filter: ChatFilterConfig::default(),
+            chat_translate: ChatTranslateConfig::default(),
             ai_api: AiApiConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatFilterConfig {
+    pub enabled: bool,
+    /// `mask` (replace matched words), `block` (cancel the message) or `log_only` (audit only).
+    pub mode: String,
+    /// Players with this permission bypass the filter.
+    pub bypass_permission: String,
+    /// Blocked word stems (normalized: lowercase, repeated characters collapsed, leet substitutions).
+    pub blocked_words: Vec<String>,
+    /// Single character used to mask matched words in `mask` mode.
+    pub mask_char: String,
+}
+
+impl Default for ChatFilterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: "mask".into(),
+            bypass_permission: "overload.chat.filter_bypass".into(),
+            blocked_words: [
+                "хуй", "хуе", "хуё", "пизд", "бляд", "блят", "ебан", "ебат", "ебал", "ебу",
+                "заеб", "наеб", "сука", "нахуй", "fuck", "shit", "bitch", "asshole", "cunt",
+                "dick",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            mask_char: "*".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatTranslateConfig {
+    /// Translation is strictly disabled by default.
+    pub enabled: bool,
+    /// `none` (stub), `mock` (test adapter), `libretranslate` or `http` (plain HTTP endpoint).
+    pub provider: String,
+    /// Provider endpoint URL (for `libretranslate`/`http`; plain `http://` only).
+    pub endpoint: String,
+    /// Optional provider API key; masked in `ai_api` responses.
+    pub api_key: String,
+    /// Network timeout per translation request, in milliseconds.
+    pub timeout_ms: u64,
+    /// In-memory translation cache TTL, in seconds.
+    pub cache_ttl_seconds: u64,
+    /// Messages longer than this many characters are never sent to the translator.
+    pub max_length: usize,
+    /// Fallback language when neither `/lang` nor the client locale is available.
+    pub default_lang: String,
+}
+
+impl Default for ChatTranslateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "none".into(),
+            endpoint: String::new(),
+            api_key: String::new(),
+            timeout_ms: 800,
+            cache_ttl_seconds: 86_400,
+            max_length: 200,
+            default_lang: "en".into(),
         }
     }
 }
@@ -217,6 +290,8 @@ impl Default for AiApiTokenConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EconomyConfig {
+    /// Master switch for economy commands and the wealth tax.
+    pub enabled: bool,
     /// Currency word used after the amount when `currency_symbol` is empty.
     pub currency_name: String,
     /// Currency symbol shown before or after the amount.
@@ -230,6 +305,7 @@ pub struct EconomyConfig {
 impl Default for EconomyConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             currency_name: "монет".into(),
             currency_symbol: "$".into(),
             symbol_position: "prefix".into(),
@@ -381,6 +457,8 @@ impl Default for ProtectConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EssentialsConfig {
+    /// Master switch for spawn, homes, warps, tpa and private messages.
+    pub enabled: bool,
     /// Maximum homes per player unless the player has `overload.essentials.homes.unlimited`.
     pub max_homes: usize,
     /// How long a `/tpa` request stays active, in seconds.
@@ -392,6 +470,7 @@ pub struct EssentialsConfig {
 impl Default for EssentialsConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             max_homes: 3,
             tpa_timeout_secs: 60,
             teleport_cooldown_secs: 5,
@@ -402,6 +481,8 @@ impl Default for EssentialsConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PermsConfig {
+    /// Master switch for permission commands and default-group seeding.
+    pub enabled: bool,
     /// Nicknames that pass every permission check (used to grant the first admin).
     pub bootstrap_admins: Vec<String>,
 }
@@ -409,6 +490,7 @@ pub struct PermsConfig {
 impl Default for PermsConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             bootstrap_admins: Vec::new(),
         }
     }
