@@ -1,18 +1,18 @@
-# overload-mcp — тонкий MCP stdio-мост
+# overload-mcp — MCP stdio bridge
 
-Standalone Python-адаптер (только стандартная библиотека) к локальному Control Plane
-`OverloadCore` (`ai_api`). Работает как MCP-сервер по `stdio` (JSON-RPC 2.0) и не требует
-открывать порты наружу: HTTP API слушает только loopback (`127.0.0.1:8787`).
+Standalone Python utility (stdlib only, no external dependencies) bridging the OverloadCore
+Control Plane (`ai_api`) to an MCP client over stdio (JSON-RPC 2.0). The HTTP API is reached on
+loopback (`127.0.0.1:8787`).
 
-## Переменные окружения
+## Environment variables
 
-- `OVERLOAD_API_URL` — адрес API (по умолчанию `http://127.0.0.1:8787`);
-- `OVERLOAD_API_TOKEN` — bearer-токен из `[[ai_api.tokens]]` с нужными скоупами
+- `OVERLOAD_API_URL` — API base URL (default `http://127.0.0.1:8787`);
+- `OVERLOAD_API_TOKEN` — bearer token from `[[ai_api.tokens]]` with the required scopes
   (`read`, `investigate`, `config`, `actions`).
 
-## Инструменты MCP
+## MCP tools
 
-| Инструмент | API | Скоуп |
+| Tool | API | Scope |
 | --- | --- | --- |
 | `status` | `GET /api/v1/status` | `read` |
 | `player_info` (`player`) | `GET /api/v1/players/<name>` | `read` |
@@ -23,7 +23,7 @@ Standalone Python-адаптер (только стандартная библи
 | `investigate_player` (`player`, `since`, `limit`) | `GET /api/v1/investigate` | `investigate` |
 | `call_tool` (`tool`, `arguments`) | `POST /api/v1/tools/<tool>` | `actions` |
 
-## Пример для OpenCode (`opencode.json` / `opencode.jsonc`)
+## OpenCode (`opencode.json` / `opencode.jsonc`)
 
 ```json
 {
@@ -41,7 +41,7 @@ Standalone Python-адаптер (только стандартная библи
 }
 ```
 
-## Пример для Cursor (`.cursor/mcp.json`)
+## Cursor (`.cursor/mcp.json`)
 
 ```json
 {
@@ -58,10 +58,9 @@ Standalone Python-адаптер (только стандартная библи
 }
 ```
 
-## Подключение через SSH без открытия портов
+## Remote (via SSH)
 
-Запустите мост на сервере через SSH, передав токен в окружении; MCP-клиент общается с
-локальным stdin/stdout процесса `ssh`:
+If the server is reachable only over SSH, run the bridge remotely:
 
 ```json
 {
@@ -77,10 +76,9 @@ Standalone Python-адаптер (только стандартная библи
 }
 ```
 
-Порт `8787` остаётся привязанным только к `127.0.0.1` на сервере; наружу публикуется
-исключительно SSH.
+Port `8787` stays on `127.0.0.1` on the server; only the stdio channel crosses SSH.
 
-## Проверка вручную
+## Quick test
 
 ```powershell
 $env:OVERLOAD_API_URL = "http://127.0.0.1:8787"
@@ -89,7 +87,7 @@ $env:OVERLOAD_API_TOKEN = "readonly-token"
     python tools/overload-mcp/overload_mcp.py
 ```
 
-Или одной командой по строкам:
+Then a multi-request smoke test:
 
 ```powershell
 @(

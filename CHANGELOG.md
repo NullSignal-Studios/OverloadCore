@@ -1,107 +1,106 @@
 # Changelog
 
-Все заметные изменения OverloadCore. Формат основан на Keep a Changelog; версии — SemVer.
-Публичный контракт SDK описан в [docs/API_SDK.md](docs/API_SDK.md).
+All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
+Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
 ## [1.0.1] — 2026-12-28
 
-Patch release: двуязычная локализация, проверка обновлений и безопасное обновление одной командой.
+Patch release: bilingual localization, update checker and safe one-command updater.
 
 ### Added
 
-- **Локализация EN/RU**: `locale = "en"` в `OverloadConfig`, персональный `/locale` (alias `/language`)
-  с сохранением в `player_locale`, каталоги `locales/en.toml` и `locales/ru.toml`, fallback-цепочка
-  `player_lang -> config.locale -> "en" -> key`, плейсхолдеры `{...}` и градиенты сохраняются.
-  `OverloadAPI::player_locale/set_player_locale/effective_locale/available_locales`.
-- **Update checker** (`[updates]`): асинхронная проверка GitHub Releases (`/releases/latest`), таймаут и кэш,
-  уведомление в консоль при старте/проверке, уведомление админов с `overload.admin.update` при входе,
-  поле `update_available` в `/api/v1/status` и `/api/v1/schema`.
-- **`/overload update`**: `check` (принудительная проверка + сводка changelog), `apply` (скачивание
-  артефакта, проверка SHA-256 по файлу хэша релиза, бэкап в `backups/pre-update-<ver>/`, staging
-  `.pending`, helper `update.sh`/`update.ps1`, защита от даунгрейда и от применения без хэша).
-- `README.ru.md` + ссылка в `README.md`.
+- **EN/RU localization**: `locale = "en"` in `OverloadConfig`, personal `/locale` (alias `/language`)
+  persisted in `player_locale`, catalogs `src/locales/en.toml` and `src/locales/ru.toml`, fallback chain
+  `player_lang -> config.locale -> "en" -> key`, placeholders preserved. `OverloadAPI::player_locale`,
+  `set_player_locale`, `effective_locale`, `available_locales`.
+- **Update checker** (`[updates]`): async GitHub Releases check (`/releases/latest`), timeout and cache,
+  console notice on start/check, admin notification on join for `overload.admin.update`, `update_available`
+  in `/api/v1/status` and `/api/v1/schema`.
+- **`/overload update`**: `check` (force check + changelog summary), `apply` (download artifact, verify
+  SHA-256 against the release hash file, backup to `backups/pre-update-<ver>/`, stage `.pending`,
+  helper `update.sh`/`update.ps1`, downgrade protection, refusal without hash).
+- `README.ru.md` plus link in `README.md`.
 
 ### Changed
 
-- Версия пакета: `1.0.0` → `1.0.1` (`Cargo.toml`, `Cargo.lock`, `horizon-mod.toml`).
+- Package version `1.0.0` → `1.0.1` (`Cargo.toml`, `Cargo.lock`, `horizon-mod.toml`).
 
 ## [1.0.0] — 2026-12-28
 
-Первый стабильный релиз для **Horizon Server 26.4.1** (Minecraft Java 26.4.1), Rust 1.99.1, SQLite.
+First stable release for **Horizon Server 26.4.1** (Minecraft Java 26.4.1), Rust 1.99.1, SQLite.
 
 ### Added
 
-- **Публичный SDK-слой `overload_core::sdk`**: `API_VERSION = "1.0"`, `OverloadAPI::api_version()`,
-  экспорт `MapMarker`, `MapRegion`, `CoreEvent`, `EconomyError`, `AuthStatus`, `PlayerSession`,
-  `OverloadModule`, `OverloadConfig`, хелперов текста; `subscribe()` для событий; `sdk.api_version`
-  в `GET /api/v1/schema`. Шаблон аддона `docs/examples/addon_template.rs`; контракт покрыт
-  unit-тестами `sdk::tests` (`cargo test --lib`).
-- **Документация**: `docs/API_SDK.md` (матрица всех модулей со статусами `[stable]`/`[read-only]`/
-  `[planned v1.x]`, контракты и инварианты), `docs/CONFIG_GUIDE.md`, `docs/COMMANDS_AND_PERMS.md`,
-  `ROADMAP.md`, `CHANGELOG.md`, `LLMS.md`, чистые шаблоны `docs/templates/config.toml` и
+- **Public SDK layer `overload_core::sdk`**: `API_VERSION = "1.0"`, `OverloadAPI::api_version()`,
+  exports `MapMarker`, `MapRegion`, `CoreEvent`, `EconomyError`, `AuthStatus`, `PlayerSession`,
+  `OverloadModule`, `OverloadConfig`, text helpers; `subscribe()` for events; `sdk.api_version` in
+  `GET /api/v1/schema`. Addon template `docs/examples/addon_template.rs`; contract covered by
+  `sdk::tests` (`cargo test --lib`).
+- **Documentation**: `docs/API_SDK.md` (module matrix with `[stable]`/`[read-only]`/`[planned v1.x]`
+  statuses, contracts and invariants), `docs/CONFIG_GUIDE.md`, `docs/COMMANDS_AND_PERMS.md`,
+  `ROADMAP.md`, `CHANGELOG.md`, `LLMS.md`, clean templates `docs/templates/config.toml` and
   `docs/templates/shop.toml`.
-- **Карта**: 2D-тайлы 16×16 из загруженных чанков, SQLite `map_tiles`/`map_hidden`, грязная очередь
-  (`block_changed_by` + переходы игроков по чанкам), `OverloadAPI::register/remove_map_marker/region`,
-  автопубликация `spawn`/варпов, `/map` (`layers`, `hide`/`show`, `render`), read-эндпоинты
+- **Map**: 2D tiles 16x16 from loaded chunks, SQLite `map_tiles`/`map_hidden`, dirty queue
+  (`block_changed_by` + player chunk transitions), `OverloadAPI::register/remove_map_marker/region`,
+  auto-publish of `spawn`/warps, `/map` (`layers`, `hide`/`show`, `render`), read endpoints
   `ai_api` (`/api/v1/map/meta|overlays|tile`).
-- **Встроенная read-only веб-карта `map.web`**: отдельный поток `overload-map-web` на
-  `std::net::TcpListener`, офлайн canvas-UI (тёмная янтарь-графит тема, мышь/touch, зум, слои,
-  регионы, маркеры, игроки, координаты, автообновление с кэшем по `version`), эндпоинты `/`,
-  `/api/meta`, `/api/overlays`, `/api/tiles`; изоляция от `ai_api`; настраиваемые `bind` (по
-  умолчанию `127.0.0.1:8088`), `public_url`, `refresh_seconds`.
-- **`ai_api`**: loopback Control Plane (`127.0.0.1:8787`), bearer-токены и скоупы
-  `read`/`investigate`/`config`/`actions`, маскировка секретов, hot-reload `PATCH /config`,
-  read-only лоты аукциона, MCP stdio-мост `tools/overload-mcp/overload_mcp.py`.
-- **Экономика**: целые центы `i64`, атомарные `deposit`/`withdraw`/`transfer`/`set_balance`
-  (`BEGIN IMMEDIATE`), форматирование валюты, `/bal`, `/pay`, `/eco`, `/baltop`, опциональный
-  progressive wealth tax (`enabled = false` по умолчанию).
-- **Прочее**: 15 модулей (`auth`, `perms`, `economy`, `essentials`, `protect`, `display`, `menus`,
-  `shop`, `auction`, `map`, `chat_filter`, `chat_translate`, `ai_api`, `antibot`, `antigrief`),
-  ленивые конфиги (`shop.toml`, `map.web`, таблицы карты), `ops.json` не требуется.
+- **Built-in read-only web map `map.web`**: separate thread `overload-map-web` on `std::net::TcpListener`,
+  offline canvas UI (dark amber/graphite theme, mouse/touch, zoom, layers, regions, markers, players,
+  coordinates, auto-refresh cached by `version`), endpoints `/`, `/api/meta`, `/api/overlays`, `/api/tiles`;
+  isolated from `ai_api`; configurable `bind` (default `127.0.0.1:8088`), `public_url`, `refresh_seconds`.
+- **`ai_api`**: loopback Control Plane (`127.0.0.1:8787`), bearer tokens and scopes
+  `read`/`investigate`/`config`/`actions`, secret masking, hot-reload `PATCH /config`, read-only auction
+  lots, MCP stdio bridge `tools/overload-mcp/overload_mcp.py`.
+- **Economy**: integer cents `i64`, atomic `deposit`/`withdraw`/`transfer`/`set_balance`
+  (`BEGIN IMMEDIATE`), currency formatting, `/bal`, `/pay`, `/eco`, `/baltop`, optional progressive
+  wealth tax (`enabled = false` by default).
+- **Other**: 17 modules (`auth`, `perms`, `economy`, `essentials`, `locale`, `protect`, `display`,
+  `menus`, `shop`, `auction`, `map`, `chat_filter`, `chat_translate`, `ai_api`, `antibot`, `antigrief`,
+  `updates`), lazy configs (`shop.toml`, `map.web`, map tables), no `ops.json` required.
 
 ### Changed
 
-- Версия пакета и `horizon-mod.toml`: `0.1.0` → `1.0.0`; MCP-мост `1.0.0`.
-- Дефолт `map.web.bind`: `0.0.0.0:8088` → `127.0.0.1:8088` (LAN открывается только явно).
-- Публичная часть `OverloadAPI` очищена: `storage`/`init_storage`/`events`/`sessions`/`checks`/
-  `permissions`/`logger`, `configure_currency`, `account_balances` и `auction_*` стали `pub(crate)`;
-  `PlayerSession::address` скрыт из публичного контракта.
+- Package and `horizon-mod.toml` version: `0.1.0` → `1.0.0`; MCP bridge `1.0.0`.
+- Default `map.web.bind`: `0.0.0.0:8088` → `127.0.0.1:8088` (LAN opened only explicitly).
+- Public `OverloadAPI` cleaned up: `storage`/`init_storage`/`events`/`sessions`/`checks`/
+  `permissions`/`logger`, `configure_currency`, `account_balances` and `auction_*` became `pub(crate)`;
+  `PlayerSession::address` hidden from the public contract.
 
 ### Security
 
-- `ai_api` слушает только loopback; не-loopback `bind` отклоняется; без токена — `401`, без
-  скоупа — `403`; токены и `chat_translate.api_key` маскируются как `***`.
-- Веб-карта строго read-only (`GET`/`HEAD`; остальные методы — `405`), `/api/v1/*` на её порту —
-  `404`, доступа к конфигу/экономике/логам нет; HTML отдаётся с CSP, `no-store`, `nosniff`.
-- Пароли — только Argon2id-хэши; в публичных типах SDK и логах нет паролей/хэшей, IP-адреса
-  сессии скрыты, адреса в событиях помечены как чувствительные.
-- `chat_filter` (нормализация, `mask`/`block`/`log_only`, обход по праву); защита от утечек
-  секретов в `ai_api` и `chat_translate`.
-- `.gitignore` исключает конфиги, БД, логи, `ops.json`, `target/`, `.horizon/` и локальный рантайм
+- `ai_api` listens only on loopback; non-loopback `bind` rejected; no token → `401`, no scope → `403`;
+  tokens and `chat_translate.api_key` masked as `***`.
+- Web map strictly read-only (`GET`/`HEAD`; other methods → `405`), `/api/v1/*` on its port → `404`,
+  no access to config/economy/logs; HTML served with CSP, `no-store`, `nosniff`.
+- Passwords only as Argon2id hashes; no passwords/hashes in public SDK types or logs; session IP hidden;
+  addresses in events marked sensitive.
+- `chat_filter` (normalization, `mask`/`block`/`log_only`, bypass permission); protection against
+  secret leaks in `ai_api` and `chat_translate`.
+- `.gitignore` excludes configs, DBs, logs, `ops.json`, `target/`, `.horizon/` and local runtime
   `test-server/`.
 
 ### Sprint summary (1–9)
 
-- **Sprint 1.** Каркас нативного мода, конфиг `config.toml`, SQLite-хранилище, `auth` (регистрация/
-  вход/Argon2id), `antibot` (лимиты подключений и сессий), `antigrief` (rate-limit чата/команд/
-  пакетов/кликов), базовые события и аудит.
-- **Sprint 2.** `perms` (группы, веса, наследование, wildcard/negative, bootstrap-админы, кэш),
-  `economy` (целые центы, атомарные операции, `eco_accounts`/`eco_transactions`).
-- **Sprint 3.** `essentials`: спавн, дома, варпы, `/tpa`, личные сообщения, префиксы.
-- **Sprint 4.** `protect`: асинхронный writer `co_logs`, `/co lookup`, инспектор, откат/восстановление.
-- **Sprint 5.** `display`: Tab, sidebar, интерактивный чат, плейсхолдеры, `/tab`/`/display reload`.
-- **Sprint 6.** Градиенты `<g:#...>`, метки `[pos]`/`[bal]`/`[item]`, синхронизация дерева команд и
-  `tab_complete`, настраиваемое форматирование валюты.
-- **Sprint 7 (и 7.5).** `menus` (GUI-хаб), `shop` (каталог `shop.toml`, GUI сделки, craft-guard,
-  налог), `auction` (`/ah`, комиссия, истечение/возврат), `ai_api` (loopback, токены/скоупы,
-  tools, аудит), `wealth_tax` (по умолчанию выключен).
-- **Sprint 8.** Ленивые конфиги и `shop.toml`, `chat_filter`, `chat_translate` + `/lang` + кэш,
-  маскировка секретов, аудит безопасности, 14 базовых модулей.
-- **Sprint 9.** `map`: 2D-тайлы из загруженных чанков, грязная очередь, API оверлеев, автопубликация
-  `spawn`/варпов, `/map`, read-эндпоинты `ai_api`; встроенная read-only веб-карта `map.web` с
-  canvas-UI; release-подготовка v1.0.0 (SDK, шаблоны, документация).
+- **Sprint 1.** Native mod scaffold, `config.toml`, SQLite storage, `auth` (register/login/Argon2id),
+  `antibot` (connection/session limits), `antigrief` (chat/command/packet/click rate limits), base
+  events and audit.
+- **Sprint 2.** `perms` (groups, weights, inheritance, wildcard/negative, bootstrap admins, cache),
+  `economy` (integer cents, atomic ops, `eco_accounts`/`eco_transactions`).
+- **Sprint 3.** `essentials`: spawn, homes, warps, `/tpa`, private messages, prefixes.
+- **Sprint 4.** `protect`: async writer `co_logs`, `/co lookup`, inspector, rollback/restore.
+- **Sprint 5.** `display`: Tab, sidebar, interactive chat, placeholders, `/tab`/`/display reload`.
+- **Sprint 6.** Gradients `<g:#...>`, tags `[pos]`/`[bal]`/`[item]`, command-tree sync and
+  `tab_complete`, configurable currency formatting.
+- **Sprint 7 (and 7.5).** `menus` (GUI hub), `shop` (catalog `shop.toml`, trade GUI, craft-guard,
+  tax), `auction` (`/ah`, commission, expiry/refund), `ai_api` (loopback, tokens/scopes, tools, audit),
+  `wealth_tax` (disabled by default).
+- **Sprint 8.** Lazy configs and `shop.toml`, `chat_filter`, `chat_translate` + `/lang` + cache,
+  secret masking, security audit, 14 base modules.
+- **Sprint 9.** `map`: 2D tiles from loaded chunks, dirty queue, overlay API, auto-publish
+  `spawn`/warps, `/map`, `ai_api` read endpoints; built-in read-only web map `map.web` with canvas UI;
+  v1.0.0 release prep (SDK, templates, docs).
 
 ## [Unreleased]
 
-- См. [ROADMAP.md](ROADMAP.md): допрогрев чанков, hillshading, мобильный UI, модуль `admin`,
-  Unicode-глифы `\uE000+`/negative spaces/HUD, кланы и страны.
+- See [ROADMAP.md](ROADMAP.md): chunk preloading, hillshading, mobile UI, `admin` module, Unicode glyphs
+  `\uE000+`/negative spaces/HUD, clans and countries.

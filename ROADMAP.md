@@ -1,81 +1,74 @@
 # OverloadCore — ROADMAP
 
-Статус на `v1.0.0` (Horizon Server 26.4.1, Rust 1.99.1, SQLite): ядро и 15 модулей стабильны,
-публичный SDK — `overload_core::sdk` (`API_VERSION = "1.0"`). Ниже — направления развития без
-жёстких дат; приоритеты уточняются по обратной связи.
+Status after `v1.0.1` (Horizon Server 26.4.1, Rust 1.99.1, SQLite): 17 modules shipped, public SDK
+`overload_core::sdk` (`API_VERSION = "1.0"`). This document lists what is **not** in v1.0.1 yet.
 
-## 1. Карта и веб-карта
+## 1. Map improvements
 
-Текущее состояние: 2D-тайлы 16×16 из **загруженных** чанков (`chunk.loaded`), рендер в серверном
-тике с бюджетом `max_chunks_per_tick`, SQLite `map_tiles`/`map_hidden`, API оверлеев, встроенная
-read-only веб-карта (`map.web`, loopback `127.0.0.1:8088` по умолчанию).
+The 2D map (16x16 tiles) renders only **loaded chunks** (`chunk.loaded`), rate-limited by
+`max_chunks_per_tick`, SQLite `map_tiles`/`map_hidden`, overlay API and the read-only web map
+(`map.web`, loopback `127.0.0.1:8088` by default).
 
-- **Допрогрев чанков (v1.x).** Безопасный фоновый обход вокруг активных игроков/спавна с
-  ограничением радиуса и темпа: проверять `chunk.loaded`, не форсировать загрузку в тике; при
-  наличии нативного API Horizon для чтения/выгрузки — отдельный worker с бюджетом по памяти/CPU и
-  паузой при низком TPS. Цель — заполнять «дыры» на карте без лагов и без нарушения лимитов
-  Horizon 26.4.1.
-- **Hillshading и рельеф (v1.x).** Сейчас лёгкое затенение ±3.5% по соседям восток/юг. Планируется
-  полноценный hillshade по нормалям высот (сглаживание, направление света, настраиваемая
-  интенсивность), опциональные слои биомов/контуров высот, кэш производных в тайле (версия
-  формата).
-- **Мобильный UI (v1.x).** Улучшить touch-жесты (инерция pan, pinch с плавным зумом, double-tap),
-  крупные элементы управления, компактную панель слоёв/поиск маркеров, safe-area для вырезов,
-  оптимизацию перерисовки при `devicePixelRatio > 1` и пакетной загрузке тайлов (сжатие, лимит
-  окна).
-- **Слои и оверлеи (v2).** Персистентность оверлеев (SQLite) для кланов/стран, события изменения
-  оверлеев в SDK, фильтрация по мирам/слоям, подписи регионов, тепловые карты активности,
-  маршруты/линии, шаринг ссылки на точку (`?dim=&x=&z=&zoom=`).
-- **Производительность (v1.x).** Отдельный фоновой рендер-поток с очередью и snapshot-ами
-  (освободить серверный тик), дельта-обновления тайлов, WebP/PNG-тайлы для медленных сетей.
+- **Chunk preloading (v1.x).** Render not-yet-loaded chunks safely: chunk loading/unloading callbacks,
+  ticket-based loading, optional worker thread with CPU/budget caps so TPS stays stable. Depends on
+  Horizon 26.4.1 exposing a safe async/preload API or a controlled worker.
+- **Hillshading and elevation (v1.x).** Surface normals from heightmap, +3.5% cost, configurable
+  hillshade intensity and sun angle, optional biome tinting and contour lines. Cost must stay within
+  `on_tick` budget.
+- **Mobile UI (v1.x).** Touch-first controls (pan, pinch-zoom, double-tap), responsive layout,
+  safe-area handling, `devicePixelRatio > 1` rendering, offline-friendly assets (no CDN).
+- **Streaming endpoint (v2).** Tile streaming protocol (SQLite or HTTP) for remote clients, auth,
+  caching, query params `?dim=&x=&z=&zoom=`.
+- **Vector overlays (v1.x).** SVG/PNG export of regions/markers, batched export, legend.
 
-## 2. Модуль `admin`
+## 2. `admin` module
 
-Планируемый отдельный модуль (не входит в v1.0.0):
+A dedicated admin module (not in v1.0.1):
 
-- Единый `/admin` хаб/меню для модерации: игроки онлайн, жалобы/репорты, заметки к аккаунтам,
-  история наказаний, быстрый кик/бан/мут с причинами и сроками.
-- Интеграция с `protect` (просмотр последних действий), `auth` (сессии, сброс пароля), `antibot`
-  (разбан/whitelist), `economy` (корректировки только через `deposit/withdraw/set_balance`).
-- Права `overload.admin.*` (отдельно от `overload.perm.admin`/`overload.protect.admin`), аудит
-  действий администраторов в `audit_log`, безопасные шаблоны причин и временные окна.
-- Read-only зеркало в `ai_api` (`investigate`/`read`) и MCP-инструменты для ИИ-агентов.
+- `/admin` hub/UI: player info, kick/ban, whitelist, economy adjustments, audit log viewer,
+  backup/restore triggers.
+- Integrates with `protect` (moderation: rollback/restore), `auth` (account state), `antibot`
+  (ban/whitelist), `economy` (adjustments via `deposit/withdraw/set_balance`).
+- Rights under `overload.admin.*` (separate from `overload.perm.admin`/`overload.protect.admin`),
+  all actions audited, confirmations for destructive ops.
+- Read-only views exposed to `ai_api` (`investigate`/`read`) and MCP.
 
-## 3. Unicode-глифы и HUD (ресурспак)
+## 3. Unicode glyphs and HUD
 
-- **Кастомные глифы `\uE000+` (Private Use Area).** Поддержка в `display::rich`/клиентском
-  ресурспаке: реестр символов `\uE000..\uF8FF`, привязка к иконкам/эмблемам, автоматическая
-  проверка наличия ресурспака у игрока (если возможно средствами Horizon) и fallback на текст.
-- **Negative spaces.** Классы символов-сдвигов (negative spaces, `\u200B`-совместимые техники) для
-  плотной компоновки HUD/бейджей, ограничение длины строк, чтобы не ломать чат/скорборд на
-  мобильных клиентах.
-- **HUD.** Расширенный сайдбар/экшенбар-компоненты: иконки-глифы, полосы прогресса, бейджи
-  кланов/стран, статус событий; шаблоны в конфиге и API `render_glyphs()` (см. `docs/API_SDK.md`,
-  статус `[planned v1.x]`).
-- **Ресурспак-пакет.** Генератор/шаблон ресурспака (шрифты, текстуры глифов, `pack.mcmeta`),
-  проверка контрольной суммы/версии, документация по раздаче и совместимости с ресурспаками
-  сервера.
+- **Custom glyphs `\uE000+` (Private Use Area).** Extend `display::rich`/text pipeline to render
+  custom glyphs from a resource pack: range `\uE000..\uF8FF`, fallback to normal text when the pack
+  is missing, graceful degradation.
+- **Negative spaces.** Negative-space characters (zero-width and similar) for precise HUD/overlay
+  alignment, with bounds checks against font metrics.
+- **HUD.** Bossbar/actionbar/sidebar widgets driven by placeholders, periodic updates, API
+  `render_glyphs()` (see `docs/API_SDK.md`, marked `[planned v1.x]`).
+- **Resource pack.** Ship a default pack (`pack.mcmeta`, textures), auto-detect installed packs,
+  document overrides.
 
-## 4. Кланы и страны
+## 4. Clans and nations (v2)
 
-- **Кланы (v1.x/v2).** Создание/роспуск, роли и права (`leader`/`officer`/`member`), приглашения,
-  казна через `EconomyError` API (целые центы, `BEGIN IMMEDIATE`), дома клана, чат клана,
-  налоги/содержание, войны/союзы (задел).
-- **Страны/нации (v2).** Объединение кланов, территория на карте, столица, законы/налоги,
-  дипломатия; регионы и маркеры публикуются через `OverloadAPI::register_map_region`/`marker` в
-  слоях `clans`/`nations`.
-- **Приваты/территории.** Связка с `protect`: проверка прав на изменение блоков в чанках региона
-  (после появления read-only API истории/актора), защита контейнеров, меню управления регионом.
-- **Персистентность и SDK.** SQLite-таблицы кланов/стран, события `ClanCreated`/`ClanJoined`
-  (аддитивное расширение `CoreEvent`), read-only эндпоинты `ai_api` и веб-карта.
+- **Clans (v1.x/v2).** Create/disband, roles (`leader`/`officer`/`member`), invites, chat,
+  economy integration (cents, `BEGIN IMMEDIATE`), homes, claims, warps.
+- **Nations/factions (v2).** Multi-clan alliances, diplomacy, territory, shared resources.
+- **Moderation.** Extends `protect`: audit trail for clan actions, read-only API for
+  economy/map/claims.
+- **SDK events.** SQLite-backed storage, `ClanCreated`/`ClanJoined` (new `CoreEvent` variants),
+  read-only views in `ai_api` and web map (`clans`/`nations` overlays).
 
-## 5. Платформа и SDK
+## 5. SDK expansion
 
-- `[planned v1.x]` из `docs/API_SDK.md`: `module_enabled`, read-only `protect`-запросы
+- `[planned v1.x]` in `docs/API_SDK.md`: `module_enabled`, read-only `protect` helpers
   (`last_actor`/`block_history`), `essentials` API (`spawn`/`warps`/`homes`/`teleport`), `economy`
-  ledger, `shop`/`auction` типизированные read-only типы, `chat_filter`/`chat_translate` вызовы,
-  `menus` регистрация пунктов, персистентные оверлеи карты.
-- Динамические аддоны/внешние `.hmod` с версионируемым ABI (долгосрочно), публикация SDK-крейта.
-- Расширение `ai_api`: регистрация tools аддонами, стриминг логов, OpenAPI-описание.
-- Наблюдаемость: метрики TPS/MSPT/памяти/размера БД в `GET /api/v1/status`, экспорт метрик.
-- Тесты: больше интеграционных сценариев для `protect`/экономики/карты, fuzz фильтра чата.
+  ledger, read-only `shop`/`auction` views, `chat_filter`/`chat_translate` helpers, `menus` widget API,
+  localization keys.
+- Dynamic addon loading without breaking ABI (careful semver of the OverloadCore SDK).
+- `ai_api` improvements: registered tools, pagination, OpenAPI spec.
+- Telemetry: TPS/MSPT/player counts in `GET /api/v1/status`, opt-in.
+- Testing: fuzz for chat/commands, integration tests against `protect`/auth.
+
+## 6. Quality and hardening
+
+- Localization beyond EN/RU (community catalogs).
+- Performance: chunk preloading, map render budgets, SQLite write batching review.
+- Security review of `ai_api` tokens and web map exposure.
+- Documentation parity (English primary, Russian mirror).
