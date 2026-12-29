@@ -1,4 +1,4 @@
-# OverloadCore v1.0.1
+# OverloadCore v1.3.0
 
 > Русская версия: [README.ru.md](README.ru.md)
 

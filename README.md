@@ -1,4 +1,4 @@
-# OverloadCore v1.0.1
+# OverloadCore v1.3.0
 
 > Russian version: [README.ru.md](README.ru.md)
 
@@ -141,7 +141,7 @@ Full contract: [docs/API_SDK.md](docs/API_SDK.md); compilable skeleton:
 - [docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — configuration, lazy files, reload;
 - [docs/COMMANDS_AND_PERMS.md](docs/COMMANDS_AND_PERMS.md) — commands and permissions;
 - [ROADMAP.md](ROADMAP.md) — planned work (`admin` module, Unicode glyphs, clans/countries);
-- [CHANGELOG.md](CHANGELOG.md) — history through `v1.0.1`;
+- [CHANGELOG.md](CHANGELOG.md) - history through `v1.3.0`;
 - [AGENTS.md](AGENTS.md) and [LLMS.md](LLMS.md) — contributor/LLM notes;
 - [tools/overload-mcp/README.md](tools/overload-mcp/README.md) — MCP stdio bridge.
 

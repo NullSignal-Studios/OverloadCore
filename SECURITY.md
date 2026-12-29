@@ -7,7 +7,7 @@
 | 1.0.x | ✅ security fixes |
 | < 1.0 | ❌ |
 
-OverloadCore v1.0.0 targets **Horizon Server 26.4.1** (pinned SDK). Security fixes are released for
+OverloadCore v1.3.0 targets **Horizon Server 26.4.1** (pinned SDK). Security fixes are released for
 the latest `1.0.x` line.
 
 ## Reporting a vulnerability

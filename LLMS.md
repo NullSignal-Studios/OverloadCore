@@ -6,7 +6,7 @@ agent rules are in `AGENTS.md`.
 ## What OverloadCore is
 
 Modular native core (`.hmod` + Rust `rlib`/`cdylib`) for **Horizon Server 26.4.1**
-(Minecraft Java 26.4.1). Version `1.0.1`, public SDK `overload_core::sdk`, `API_VERSION = "1.0"`.
+(Minecraft Java 26.4.1). Version `1.3.0`, public SDK `overload_core::sdk`, `API_VERSION = "1.0"`.
 Stack: Rust 1.99.1 (`x86_64-pc-windows-gnu`), pinned Horizon SDK, SQLite (`rusqlite` bundled),
 Argon2id, std-only HTTP (`ai_api`, `map.web`), Python stdlib MCP bridge.
 
@@ -79,7 +79,7 @@ cargo horizon-mod build
 - `README.md` — overview, build, run, network, Known Limitations.
 - `ROADMAP.md` — planned work (chunk preloading, hillshading, mobile UI, `admin` module,
   Unicode glyphs, clans/countries).
-- `CHANGELOG.md` — history through v1.0.1.
+- `CHANGELOG.md` - history through v1.3.0.
 - `AGENTS.md` — contributor rules; `tools/overload-mcp/README.md` — MCP bridge.
 
 ## Safety
