@@ -3,6 +3,21 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.2] - 2026-12-29
+
+Map visual pipeline fix: calmer palette, clean blue water ramp, contrast-preserving LOD aggregation.
+
+### Changed
+
+- `build_lod_tile()`: medoid downsampling (real child colour closest to average instead of
+  synthetic averages), requires all 4 children so stored LOD tiles are fully opaque (no fallback
+  blending artefacts); `RENDER_VERSION` bumped to 3.
+- `water_color()`: direct clean blue ramp (shallow `100,170,235` -> deep `12,40,105` at depth 24),
+  no lavender tint.
+- `material_palette()`: calmer grass/foliage greens, warm sand, neutral stone/snow, ice shifted from
+  lavender to pale blue.
+- Web LOD loader skips tiles rendered with an older `render_version` and rebuilds them on demand.
+
 ## [1.2.1] - 2026-12-29
 
 Map polish: no black flash on zoom level switch, crisp LOD sampling, grid strictly off below 0.75x.

@@ -62,21 +62,50 @@ pub fn hillshade_factor(_height: i32, north: i32, south: i32, west: i32, east: i
     (1.0 + mag * (0.70 * dir + 0.12)).clamp(0.78, 1.18)
 }
 
-/// Depth-dependent water colour: shallow water lighter and clearer, deep water darker and
-/// more saturated blue (avoids pale lavender wash). depth <= 0 returns the colour unchanged.
+/// Depth-dependent water colour: a clean blue ramp, independent of the pale lavender water
+/// map colour (shallow clear light blue -> deep saturated navy). depth <= 0 returns unchanged.
 pub fn water_color(rgba: [u8; 4], depth: i32) -> [u8; 4] {
     if depth <= 0 {
         return rgba;
     }
-    let t = ((depth.clamp(1, 16) - 1) as f32 / 15.0).clamp(0.0, 1.0);
-    let bright = 1.08 - 0.46 * t; // 1.08 shallow -> 0.62 deep
-    let r_factor = (0.96 - 0.26 * t) * bright;
-    let g_factor = (0.98 - 0.14 * t) * bright;
-    let b_factor = bright;
+    let t = ((depth.clamp(1, 24) - 1) as f32 / 23.0).clamp(0.0, 1.0);
+    let u = t.powf(0.85);
+    let lerp = |a: f32, b: f32| a + (b - a) * u;
+    // shallow (100,170,235) -> deep (12,40,105)
     [
-        (f32::from(rgba[0]) * r_factor).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgba[1]) * g_factor).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgba[2]) * b_factor).round().clamp(0.0, 255.0) as u8,
+        lerp(100.0, 12.0).round().clamp(0.0, 255.0) as u8,
+        lerp(170.0, 40.0).round().clamp(0.0, 255.0) as u8,
+        lerp(235.0, 105.0).round().clamp(0.0, 255.0) as u8,
+        rgba[3],
+    ]
+}
+
+/// Calm natural palette per block name (multiplicative RGB, alpha preserved):
+/// tones down acid lettuce grass/foliage, warms sand, neutralises stone/snow and
+/// shifts lavender ice toward pale ice-blue.
+pub fn material_palette(name: &str, rgba: [u8; 4]) -> [u8; 4] {
+    if name.is_empty() {
+        return rgba;
+    }
+    let (r, g, b) = if name.contains("leaves") || name.contains("foliage") {
+        (0.70f32, 0.76, 0.76)
+    } else if name.contains("grass") {
+        (0.86, 0.80, 0.86)
+    } else if name.contains("sand") {
+        (0.98, 0.95, 0.88)
+    } else if name.contains("stone") || name.contains("rock") || name.contains("cobble") {
+        (0.95, 0.96, 0.98)
+    } else if name.contains("snow") {
+        (0.98, 0.99, 1.0)
+    } else if name.contains("ice") {
+        (0.78, 0.93, 0.98)
+    } else {
+        (1.0, 1.0, 1.0)
+    };
+    [
+        (f32::from(rgba[0]) * r).round().clamp(0.0, 255.0) as u8,
+        (f32::from(rgba[1]) * g).round().clamp(0.0, 255.0) as u8,
+        (f32::from(rgba[2]) * b).round().clamp(0.0, 255.0) as u8,
         rgba[3],
     ]
 }
@@ -91,7 +120,7 @@ pub fn coastline_accent(is_water: bool, depth: i32, adjacent_water: bool, adjace
             1.0
         }
     } else if adjacent_water {
-        0.86
+        0.84
     } else {
         1.0
     }
@@ -243,7 +272,7 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 2;
+pub const RENDER_VERSION: i64 = 3;
 /// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z3=8x8 chunks).
 pub const MAX_LOD_LEVEL: i32 = 3;
 
@@ -320,9 +349,16 @@ pub fn decompress_tile_rgba(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Builds a 16x16 LOD tile from four children (order: top-left, top-right, bottom-left,
-/// bottom-right; each 1024 RGBA). Returns `None` when all children are absent.
+/// bottom-right; each 1024 RGBA). Requires all four children so every stored LOD tile is
+/// fully opaque (no blending with the fallback level).
+/// Aggregation is a contrast-preserving medoid: each 2x2 block emits the real child sample
+/// closest to the alpha-weighted average instead of a synthetic average colour, so water
+/// depth/coast colours stay clean instead of turning into grey-purple mush.
 pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
-    if children.iter().all(|child| child.is_none()) {
+    if children
+        .iter()
+        .any(|child| child.as_ref().map(|v| v.len() < 1024).unwrap_or(true))
+    {
         return None;
     }
     let mut out = vec![0u8; 1024];
@@ -332,11 +368,10 @@ pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
             let Some(child) = children[ci].as_ref() else {
                 continue;
             };
-            if child.len() < 1024 {
-                continue;
-            }
             let sx = (px % 8) * 2;
             let sy = (py % 8) * 2;
+            let mut samples = [[0u8; 4]; 4];
+            let mut count = 0usize;
             let mut sum_r = 0u32;
             let mut sum_g = 0u32;
             let mut sum_b = 0u32;
@@ -344,21 +379,41 @@ pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
             for dy in 0..2usize {
                 for dx in 0..2usize {
                     let o = ((sx + dx) + (sy + dy) * 16) * 4;
-                    let a = u32::from(child[o + 3]);
-                    sum_r += u32::from(child[o]) * a;
-                    sum_g += u32::from(child[o + 1]) * a;
-                    sum_b += u32::from(child[o + 2]) * a;
-                    sum_a += a;
+                    let a = child[o + 3];
+                    if a == 0 || count >= samples.len() {
+                        continue;
+                    }
+                    samples[count] = [child[o], child[o + 1], child[o + 2], a];
+                    count += 1;
+                    let aw = u32::from(a);
+                    sum_r += u32::from(child[o]) * aw;
+                    sum_g += u32::from(child[o + 1]) * aw;
+                    sum_b += u32::from(child[o + 2]) * aw;
+                    sum_a += aw;
                 }
             }
             let o = (px + py * 16) * 4;
-            if sum_a > 0 {
-                // Rounded alpha-weighted average: opaque children keep full alpha/brightness,
-                // missing quadrants stay transparent (covered by the fallback LOD level).
-                out[o] = ((sum_r + sum_a / 2) / sum_a).min(255) as u8;
-                out[o + 1] = ((sum_g + sum_a / 2) / sum_a).min(255) as u8;
-                out[o + 2] = ((sum_b + sum_a / 2) / sum_a).min(255) as u8;
-                out[o + 3] = ((sum_a + 2) / 4).min(255) as u8;
+            if count > 0 && sum_a > 0 {
+                let inv = 1.0 / sum_a as f32;
+                let avg_r = sum_r as f32 * inv;
+                let avg_g = sum_g as f32 * inv;
+                let avg_b = sum_b as f32 * inv;
+                let mut best = samples[0];
+                let mut best_d = f32::MAX;
+                for sample in samples.iter().take(count) {
+                    let dr = f32::from(sample[0]) - avg_r;
+                    let dg = f32::from(sample[1]) - avg_g;
+                    let db = f32::from(sample[2]) - avg_b;
+                    let dist = dr * dr + dg * dg + db * db;
+                    if dist < best_d {
+                        best_d = dist;
+                        best = *sample;
+                    }
+                }
+                out[o] = best[0];
+                out[o + 1] = best[1];
+                out[o + 2] = best[2];
+                out[o + 3] = 255;
             }
         }
     }
@@ -865,29 +920,11 @@ fn render_chunk(
                 let mut rgba = block_states
                     .map_color_rgba(packed)
                     .unwrap_or([0, 0, 0, 0]);
-                // Material contrast: subtle brightness adjustments for natural palette.
+                // Calm natural palette per block type (grass/leaves/sand/stone/snow/ice).
                 let name = level.block_state(host, [wx, y, wz])
                     .and_then(|s| host.block_state_string(s))
                     .unwrap_or_default();
-                let brightness = if name.contains("leaves") || name.contains("foliage") {
-                    0.96f32
-                } else if name.contains("grass") {
-                    0.97f32
-                } else if name.contains("sand") {
-                    1.03f32
-                } else if name.contains("stone") || name.contains("rock") {
-                    0.98f32
-                } else if name.contains("snow") {
-                    1.02f32
-                } else if name.contains("ice") {
-                    // Tone down pale lavender ice so frozen terrain keeps readable contrast.
-                    0.92f32
-                } else {
-                    1.0f32
-                };
-                for c in 0..3usize {
-                    rgba[c] = (f32::from(rgba[c]) * brightness).round().clamp(0.0, 255.0) as u8;
-                }
+                rgba = material_palette(&name, rgba);
                 // Depth-dependent water colour (lighter shallows, darker saturated depths).
                 if water_depth[idx] > 0 {
                     rgba = water_color(rgba, water_depth[idx]);
@@ -2006,31 +2043,31 @@ mod tests {
     }
 
     #[test]
-    fn water_color_zero_depth_is_unchanged() {
+    fn water_color_gradient_is_clean_blue_and_darkens_with_depth() {
         let base = [179, 179, 255, 255];
         assert_eq!(water_color(base, 0), base);
         assert_eq!(water_color(base, -3), base);
+        let shallow = water_color(base, 1);
+        let mid = water_color(base, 8);
+        let deep = water_color(base, 24);
+        let lum = |c: [u8; 4]| i32::from(c[0]) + i32::from(c[1]) + i32::from(c[2]);
+        assert!(lum(shallow) > lum(mid) && lum(mid) > lum(deep), "gradient must be monotonic");
+        assert!(shallow[2] > shallow[0] + 80, "shallow should be clear blue, got {:?}", shallow);
+        assert!(deep[2] > deep[0], "deep should stay blue, got {:?}", deep);
+        assert!(deep[0] < 60 && deep[1] < 80 && deep[2] < 140, "deep water should be dark navy, got {:?}", deep);
+        // Depth clamps at 24.
+        assert_eq!(water_color(base, 40), deep);
     }
 
     #[test]
-    fn water_color_gradient_gets_darker_and_more_saturated() {
-        let base = [179, 179, 255, 255];
-        let shallow = water_color(base, 1);
-        let mid = water_color(base, 8);
-        let deep = water_color(base, 16);
-        let lum = |c: [u8; 4]| i32::from(c[0]) + i32::from(c[1]) + i32::from(c[2]);
-        assert!(lum(shallow) > lum(base), "shallow should be lighter, got {:?}", shallow);
-        assert!(lum(shallow) > lum(mid) && lum(mid) > lum(deep), "gradient must be monotonic");
-        assert!(lum(deep) < lum(base), "deep should be darker, got {:?}", deep);
-        assert!(deep[0] < 120 && deep[2] < 200, "deep water should be saturated blue, got {:?}", deep);
-        let sat = |c: [u8; 4]| {
-            let max = c[0].max(c[1]).max(c[2]) as f32;
-            let min = c[0].min(c[1]).min(c[2]) as f32;
-            (max - min) / max.max(1.0)
-        };
-        assert!(sat(deep) > sat(base), "deep water must be more saturated");
-        // Depth clamps at 16.
-        assert_eq!(water_color(base, 32), deep);
+    fn material_palette_calms_grass_and_shifts_ice_to_blue() {
+        let grass = material_palette("minecraft:grass_block", [127, 178, 56, 255]);
+        assert!(grass[0] < 127 && grass[1] < 178, "grass should be calmer, got {:?}", grass);
+        let leaves = material_palette("minecraft:oak_leaves", [127, 178, 56, 255]);
+        assert!(leaves[1] < grass[1], "leaves darker than grass, got {:?} vs {:?}", leaves, grass);
+        let ice = material_palette("minecraft:packed_ice", [180, 180, 255, 255]);
+        assert!(ice[0] < ice[1] && ice[1] <= ice[2], "ice shifted toward blue, got {:?}", ice);
+        assert_eq!(material_palette("minecraft:dirt", [100, 80, 60, 255]), [100, 80, 60, 255]);
     }
 
     #[test]
@@ -2123,28 +2160,52 @@ mod tests {
     }
 
     #[test]
-    fn build_lod_tile_combines_four_children_with_alpha_weighting() {
-        let mut red = vec![0u8; 1024];
-        let mut blue = vec![0u8; 1024];
-        for px in red.chunks_exact_mut(4) {
-            px.copy_from_slice(&[200, 0, 0, 255]);
+    fn build_lod_tile_requires_all_children_and_preserves_real_colours() {
+        let solid = |rgb: [u8; 3]| -> Vec<u8> {
+            let mut v = vec![0u8; 1024];
+            for px in v.chunks_exact_mut(4) {
+                px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+            v
+        };
+        let red = solid([200, 0, 0]);
+        let green = solid([0, 200, 0]);
+        let blue = solid([0, 0, 200]);
+        let yellow = solid([200, 200, 0]);
+        // Missing child -> no tile (kept LOD tiles are fully opaque; fallback covers gaps).
+        assert!(build_lod_tile([Some(red.clone()), None, Some(blue.clone()), Some(yellow.clone())]).is_none());
+        let out = build_lod_tile([Some(red), Some(green), Some(blue), Some(yellow)]).unwrap();
+        let px = |x: usize, y: usize, data: &[u8]| -> [u8; 4] {
+            let o = (x + y * 16) * 4;
+            [data[o], data[o + 1], data[o + 2], data[o + 3]]
+        };
+        assert_eq!(px(1, 1, &out), [200, 0, 0, 255]);
+        assert_eq!(px(10, 1, &out), [0, 200, 0, 255]);
+        assert_eq!(px(1, 10, &out), [0, 0, 200, 255]);
+        assert_eq!(px(10, 10, &out), [200, 200, 0, 255]);
+        // Mixed 2x2 block: medoid picks a real sample, never a grey synthetic average.
+        let mut mixed = vec![0u8; 1024];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let o = (x + y * 16) * 4;
+                let c = if (x + y) % 2 == 0 { [200u8, 0, 0, 255] } else { [0u8, 0, 200, 255] };
+                mixed[o..o + 4].copy_from_slice(&c);
+            }
         }
-        for px in blue.chunks_exact_mut(4) {
-            px.copy_from_slice(&[0, 0, 200, 255]);
-        }
-        // Only top-left (red) and bottom-right (blue) children exist.
-        let out = build_lod_tile([Some(red), None, None, Some(blue)]).unwrap();
-        // Top-left quadrant pixel (1,1) -> red.
-        let o = (1 + 1 * 16) * 4;
-        assert_eq!(&out[o..o + 4], &[200, 0, 0, 255]);
-        // Bottom-right quadrant pixel (10,10) -> blue.
-        let o2 = (10 + 10 * 16) * 4;
-        assert_eq!(&out[o2..o2 + 4], &[0, 0, 200, 255]);
-        // Top-right quadrant pixel (10,1) -> transparent (child missing).
-        let o3 = (10 + 1 * 16) * 4;
-        assert_eq!(&out[o3..o3 + 4], &[0, 0, 0, 0]);
-        // All children missing -> None.
-        assert!(build_lod_tile([None, None, None, None]).is_none());
+        let out2 = build_lod_tile([
+            Some(mixed.clone()),
+            Some(mixed.clone()),
+            Some(mixed.clone()),
+            Some(mixed),
+        ])
+        .unwrap();
+        let c = px(0, 0, &out2);
+        assert_eq!(c[3], 255);
+        assert!(
+            c == [200, 0, 0, 255] || c == [0, 0, 200, 255],
+            "must be a real palette colour, got {:?}",
+            c
+        );
     }
 
     #[test]
@@ -2412,9 +2473,14 @@ pub(crate) fn web_lod_tiles_binary(
             tiles.push((row.cx, row.cz, row.version, data));
         }
     } else {
-        let rows = db
+        let raw_rows = db
             .map_lod_tiles_in_window(dim, z, min_x, max_x, min_y, max_y, limit)
             .map_err(|error| error.to_string())?;
+        // Skip tiles rendered by an older pipeline; they are rebuilt below on demand.
+        let rows: Vec<_> = raw_rows
+            .into_iter()
+            .filter(|row| row.render_version >= RENDER_VERSION)
+            .collect();
         let present: std::collections::HashSet<(i32, i32)> = rows.iter().map(|r| (r.x, r.y)).collect();
         let mut on_demand = 0usize;
         const ON_DEMAND_BUDGET: usize = 96;
@@ -2429,9 +2495,12 @@ pub(crate) fn web_lod_tiles_binary(
                 }
             }
         }
-        let rows = if on_demand > 0 {
+        let rows: Vec<_> = if on_demand > 0 {
             db.map_lod_tiles_in_window(dim, z, min_x, max_x, min_y, max_y, limit)
                 .map_err(|error| error.to_string())?
+                .into_iter()
+                .filter(|row| row.render_version >= RENDER_VERSION)
+                .collect()
         } else {
             rows
         };
@@ -2471,11 +2540,23 @@ pub(crate) fn web_lod_tile_binary(
         data.extend_from_slice(&colors);
         (row.version, row.updated_at, data)
     } else {
-        let Some(row) = db
+        let fresh = db
             .map_lod_tile(dim, z, x, y)
             .map_err(|error| error.to_string())?
-        else {
-            return Ok(None);
+            .filter(|row| row.render_version >= RENDER_VERSION);
+        let row = match fresh {
+            Some(row) => row,
+            None => {
+                let _ = ensure_lod_tile(&db, dim, z, x, y);
+                let Some(row) = db
+                    .map_lod_tile(dim, z, x, y)
+                    .map_err(|error| error.to_string())?
+                    .filter(|row| row.render_version >= RENDER_VERSION)
+                else {
+                    return Ok(None);
+                };
+                row
+            }
         };
         (row.version, row.updated_at, row.colors)
     };
