@@ -1053,7 +1053,7 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
                     task.skipped += 1;
                 }
             }
-            Some("Failed") | Some("Absent") => {
+            Some("Failed") | Some("Absent") | Some("Missing") => {
                 let (cx, cz, _) = task.pending.remove(&rid).unwrap();
                 task.scanned += 1;
                 task.skipped += 1;
