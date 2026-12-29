@@ -88,11 +88,14 @@ pub fn material_palette(name: &str, rgba: [u8; 4]) -> [u8; 4] {
         return rgba;
     }
     let (r, g, b) = if name.contains("leaves") || name.contains("foliage") {
-        (0.70f32, 0.76, 0.76)
+        // Forest/leaves: noticeably darker and denser green.
+        (0.58f32, 0.68, 0.66)
     } else if name.contains("grass") {
-        (0.86, 0.80, 0.86)
+        // Grass/meadows: lighter, softer green than forest.
+        (0.92, 0.86, 0.90)
     } else if name.contains("sand") {
-        (0.98, 0.95, 0.88)
+        // Warm sand/beige, not acid yellow.
+        (0.90, 0.86, 0.76)
     } else if name.contains("stone") || name.contains("rock") || name.contains("cobble") {
         (0.95, 0.96, 0.98)
     } else if name.contains("snow") {
@@ -115,12 +118,13 @@ pub fn material_palette(name: &str, rgba: [u8; 4]) -> [u8; 4] {
 pub fn coastline_accent(is_water: bool, depth: i32, adjacent_water: bool, adjacent_land: bool) -> f32 {
     if is_water {
         if adjacent_land && depth <= 3 {
-            1.06
+            1.08
         } else {
             1.0
         }
     } else if adjacent_water {
-        0.84
+        // Crisp 1-block coastline contour on the land side.
+        0.68
     } else {
         1.0
     }
@@ -272,9 +276,10 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 3;
-/// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z3=8x8 chunks).
-pub const MAX_LOD_LEVEL: i32 = 3;
+pub const RENDER_VERSION: i64 = 4;
+/// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z5=32x32 chunks,
+/// i.e. 512x512 blocks per tile at z5).
+pub const MAX_LOD_LEVEL: i32 = 5;
 
 /// Compresses a 16x16 RGBA tile (1024 bytes) into a compact container:
 /// first byte mode `0` = raw 1024 bytes, mode `1` = pixel RLE runs (`[count u8][rgba 4]`).
@@ -348,13 +353,64 @@ pub fn decompress_tile_rgba(data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Builds a 16x16 LOD tile from four children (order: top-left, top-right, bottom-left,
-/// bottom-right; each 1024 RGBA). Requires all four children so every stored LOD tile is
-/// fully opaque (no blending with the fallback level).
-/// Aggregation is a contrast-preserving medoid: each 2x2 block emits the real child sample
-/// closest to the alpha-weighted average instead of a synthetic average colour, so water
-/// depth/coast colours stay clean instead of turning into grey-purple mush.
-pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
+/// Water classification used by LOD aggregation: blue-dominant pixels (clean blue water ramp,
+/// ice included) vs land.
+pub fn is_water_pixel(rgba: [u8; 4]) -> bool {
+    if rgba[3] == 0 {
+        return false;
+    }
+    let r = i32::from(rgba[0]);
+    let g = i32::from(rgba[1]);
+    let b = i32::from(rgba[2]);
+    b > r + 45 && b > g + 40
+}
+
+fn pick_medoid(samples: &[[u8; 4]], count: usize) -> [u8; 4] {
+    let mut sum_r = 0u32;
+    let mut sum_g = 0u32;
+    let mut sum_b = 0u32;
+    let mut sum_a = 0u32;
+    for sample in samples.iter().take(count) {
+        let a = u32::from(sample[3]);
+        sum_r += u32::from(sample[0]) * a;
+        sum_g += u32::from(sample[1]) * a;
+        sum_b += u32::from(sample[2]) * a;
+        sum_a += a;
+    }
+    if sum_a == 0 {
+        return samples[0];
+    }
+    let inv = 1.0 / sum_a as f32;
+    let avg_r = sum_r as f32 * inv;
+    let avg_g = sum_g as f32 * inv;
+    let avg_b = sum_b as f32 * inv;
+    let mut best = samples[0];
+    let mut best_d = f32::MAX;
+    for sample in samples.iter().take(count) {
+        let dr = f32::from(sample[0]) - avg_r;
+        let dg = f32::from(sample[1]) - avg_g;
+        let db = f32::from(sample[2]) - avg_b;
+        let dist = dr * dr + dg * dg + db * db;
+        if dist < best_d {
+            best_d = dist;
+            best = *sample;
+        }
+    }
+    best
+}
+
+/// Builds a 16x16 LOD tile of `level` from four children at `level - 1` (order: top-left,
+/// top-right, bottom-left, bottom-right; each 1024 RGBA). Requires all four children so every
+/// stored LOD tile is fully opaque (`alpha = 255`), never blending with the fallback level.
+///
+/// Aggregation depends on the level:
+/// - `z0` base render is untouched, `z1` uses a contrast-preserving medoid (real child colour
+///   closest to the average) to keep forest/trail/small-river microtexture;
+/// - `z2..z5` use a smoothed dominant-class aggregation: samples are split into water and land,
+///   the dominant class wins (ties keep water so rivers/coasts survive) and only colours of that
+///   class are averaged. Isolated stone/bottom pixels in the ocean therefore disappear instead
+///   of creating grey-purple ripple, while continents, coasts and rivers stay crisp.
+pub fn build_lod_tile(children: [Option<Vec<u8>>; 4], level: i32) -> Option<Vec<u8>> {
     if children
         .iter()
         .any(|child| child.as_ref().map(|v| v.len() < 1024).unwrap_or(true))
@@ -372,10 +428,6 @@ pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
             let sy = (py % 8) * 2;
             let mut samples = [[0u8; 4]; 4];
             let mut count = 0usize;
-            let mut sum_r = 0u32;
-            let mut sum_g = 0u32;
-            let mut sum_b = 0u32;
-            let mut sum_a = 0u32;
             for dy in 0..2usize {
                 for dx in 0..2usize {
                     let o = ((sx + dx) + (sy + dy) * 16) * 4;
@@ -385,36 +437,55 @@ pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
                     }
                     samples[count] = [child[o], child[o + 1], child[o + 2], a];
                     count += 1;
-                    let aw = u32::from(a);
-                    sum_r += u32::from(child[o]) * aw;
-                    sum_g += u32::from(child[o + 1]) * aw;
-                    sum_b += u32::from(child[o + 2]) * aw;
-                    sum_a += aw;
                 }
             }
             let o = (px + py * 16) * 4;
-            if count > 0 && sum_a > 0 {
-                let inv = 1.0 / sum_a as f32;
-                let avg_r = sum_r as f32 * inv;
-                let avg_g = sum_g as f32 * inv;
-                let avg_b = sum_b as f32 * inv;
-                let mut best = samples[0];
-                let mut best_d = f32::MAX;
+            if count == 0 {
+                continue;
+            }
+            let chosen = if level <= 1 {
+                pick_medoid(&samples, count)
+            } else {
+                let mut water = 0usize;
+                let mut land = 0usize;
                 for sample in samples.iter().take(count) {
-                    let dr = f32::from(sample[0]) - avg_r;
-                    let dg = f32::from(sample[1]) - avg_g;
-                    let db = f32::from(sample[2]) - avg_b;
-                    let dist = dr * dr + dg * dg + db * db;
-                    if dist < best_d {
-                        best_d = dist;
-                        best = *sample;
+                    if is_water_pixel(*sample) {
+                        water += 1;
+                    } else {
+                        land += 1;
                     }
                 }
-                out[o] = best[0];
-                out[o + 1] = best[1];
-                out[o + 2] = best[2];
-                out[o + 3] = 255;
-            }
+                // Dominant class wins; a tie keeps water so narrow rivers/coasts stay crisp.
+                let choose_water = water >= land && water > 0;
+                let mut sum_r = 0u32;
+                let mut sum_g = 0u32;
+                let mut sum_b = 0u32;
+                let mut sum_a = 0u32;
+                for sample in samples.iter().take(count) {
+                    if is_water_pixel(*sample) != choose_water {
+                        continue;
+                    }
+                    let a = u32::from(sample[3]);
+                    sum_r += u32::from(sample[0]) * a;
+                    sum_g += u32::from(sample[1]) * a;
+                    sum_b += u32::from(sample[2]) * a;
+                    sum_a += a;
+                }
+                if sum_a == 0 {
+                    pick_medoid(&samples, count)
+                } else {
+                    [
+                        ((sum_r + sum_a / 2) / sum_a).min(255) as u8,
+                        ((sum_g + sum_a / 2) / sum_a).min(255) as u8,
+                        ((sum_b + sum_a / 2) / sum_a).min(255) as u8,
+                        255,
+                    ]
+                }
+            };
+            out[o] = chosen[0];
+            out[o + 1] = chosen[1];
+            out[o + 2] = chosen[2];
+            out[o + 3] = 255;
         }
     }
     Some(out)
@@ -674,7 +745,7 @@ fn process_lod(host: &mut dyn ServerHost, api: &OverloadAPI) {
             }
         };
         let children = [child(0, 0), child(1, 0), child(0, 1), child(1, 1)];
-        if let Some(colors) = build_lod_tile(children) {
+        if let Some(colors) = build_lod_tile(children, z) {
             let compressed = compress_tile_rgba(&colors);
             match db.map_lod_upsert_tile(&dim, z, x, y, &compressed, RENDER_VERSION) {
                 Ok(_) => {
@@ -737,7 +808,7 @@ fn ensure_lod_tile(
                 .and_then(|row| decompress_tile_rgba(&row.colors));
         }
     }
-    let colors = build_lod_tile(children)?;
+    let colors = build_lod_tile(children, z)?;
     let compressed = compress_tile_rgba(&colors);
     db.map_lod_upsert_tile(dim, z, x, y, &compressed, RENDER_VERSION)
         .ok()
@@ -2057,6 +2128,8 @@ mod tests {
         assert!(deep[0] < 60 && deep[1] < 80 && deep[2] < 140, "deep water should be dark navy, got {:?}", deep);
         // Depth clamps at 24.
         assert_eq!(water_color(base, 40), deep);
+        // Water colour ignores floor/base RGB (no grey/brown bottom noise bleeds through).
+        assert_eq!(water_color([120, 100, 80, 255], 8), water_color([200, 200, 200, 255], 8));
     }
 
     #[test]
@@ -2067,6 +2140,9 @@ mod tests {
         assert!(leaves[1] < grass[1], "leaves darker than grass, got {:?} vs {:?}", leaves, grass);
         let ice = material_palette("minecraft:packed_ice", [180, 180, 255, 255]);
         assert!(ice[0] < ice[1] && ice[1] <= ice[2], "ice shifted toward blue, got {:?}", ice);
+        let sand = material_palette("minecraft:sand", [254, 240, 168, 255]);
+        assert!(sand[0] > sand[1] && sand[1] > sand[2], "sand should be warm beige, got {:?}", sand);
+        assert!(sand[2] < 150, "sand must not be acid yellow, got {:?}", sand);
         assert_eq!(material_palette("minecraft:dirt", [100, 80, 60, 255]), [100, 80, 60, 255]);
     }
 
@@ -2173,8 +2249,8 @@ mod tests {
         let blue = solid([0, 0, 200]);
         let yellow = solid([200, 200, 0]);
         // Missing child -> no tile (kept LOD tiles are fully opaque; fallback covers gaps).
-        assert!(build_lod_tile([Some(red.clone()), None, Some(blue.clone()), Some(yellow.clone())]).is_none());
-        let out = build_lod_tile([Some(red), Some(green), Some(blue), Some(yellow)]).unwrap();
+        assert!(build_lod_tile([Some(red.clone()), None, Some(blue.clone()), Some(yellow.clone())], 1).is_none());
+        let out = build_lod_tile([Some(red), Some(green), Some(blue), Some(yellow)], 1).unwrap();
         let px = |x: usize, y: usize, data: &[u8]| -> [u8; 4] {
             let o = (x + y * 16) * 4;
             [data[o], data[o + 1], data[o + 2], data[o + 3]]
@@ -2183,7 +2259,7 @@ mod tests {
         assert_eq!(px(10, 1, &out), [0, 200, 0, 255]);
         assert_eq!(px(1, 10, &out), [0, 0, 200, 255]);
         assert_eq!(px(10, 10, &out), [200, 200, 0, 255]);
-        // Mixed 2x2 block: medoid picks a real sample, never a grey synthetic average.
+        // Mixed 2x2 block (2 red land + 2 blue water): z1 medoid keeps a real sample.
         let mut mixed = vec![0u8; 1024];
         for y in 0..16usize {
             for x in 0..16usize {
@@ -2192,20 +2268,81 @@ mod tests {
                 mixed[o..o + 4].copy_from_slice(&c);
             }
         }
-        let out2 = build_lod_tile([
-            Some(mixed.clone()),
-            Some(mixed.clone()),
-            Some(mixed.clone()),
-            Some(mixed),
-        ])
+        let out1 = build_lod_tile(
+            [Some(mixed.clone()), Some(mixed.clone()), Some(mixed.clone()), Some(mixed.clone())],
+            1,
+        )
         .unwrap();
-        let c = px(0, 0, &out2);
-        assert_eq!(c[3], 255);
+        let c1 = px(0, 0, &out1);
+        assert_eq!(c1[3], 255);
         assert!(
-            c == [200, 0, 0, 255] || c == [0, 0, 200, 255],
-            "must be a real palette colour, got {:?}",
-            c
+            c1 == [200, 0, 0, 255] || c1 == [0, 0, 200, 255],
+            "z1 medoid must be a real palette colour, got {:?}",
+            c1
         );
+        // Same block at z2: dominant-class aggregation (tie -> water) yields the blue class,
+        // not a red/blue average and not a blend.
+        let out2 = build_lod_tile(
+            [Some(mixed.clone()), Some(mixed.clone()), Some(mixed.clone()), Some(mixed)],
+            2,
+        )
+        .unwrap();
+        let c2 = px(0, 0, &out2);
+        assert_eq!(c2, [0, 0, 200, 255]);
+        assert!(is_water_pixel(c2));
+    }
+
+    #[test]
+    fn build_lod_tile_z2_suppresses_isolated_land_noise_in_water() {
+        // 3 water samples + 1 stone sample per 2x2 block: z2 keeps clean water, no grey ripple.
+        let mut noisy_water = vec![0u8; 1024];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let o = (x + y * 16) * 4;
+                let c = if x == 0 && y == 0 {
+                    [120u8, 120, 120, 255]
+                } else {
+                    [100u8, 170, 235, 255]
+                };
+                noisy_water[o..o + 4].copy_from_slice(&c);
+            }
+        }
+        let out = build_lod_tile(
+            [
+                Some(noisy_water.clone()),
+                Some(noisy_water.clone()),
+                Some(noisy_water.clone()),
+                Some(noisy_water),
+            ],
+            2,
+        )
+        .unwrap();
+        let o = 0usize;
+        assert_eq!(&out[o..o + 4], &[100u8, 170, 235, 255]);
+        assert!(is_water_pixel([out[0], out[1], out[2], out[3]]));
+    }
+
+    #[test]
+    fn lod_pyramid_reaches_z4_and_z5_with_opaque_pixels() {
+        let mut tile = vec![0u8; 1024];
+        for py in 0..16usize {
+            for px in 0..16usize {
+                let o = (px + py * 16) * 4;
+                let c = if (px + py) % 3 == 0 {
+                    [100u8, 170, 235, 255]
+                } else {
+                    [117u8, 153, 50, 255]
+                };
+                tile[o..o + 4].copy_from_slice(&c);
+            }
+        }
+        for level in 1..=MAX_LOD_LEVEL {
+            let child = Some(tile.clone());
+            tile = build_lod_tile([child.clone(), child.clone(), child.clone(), child], level)
+                .unwrap_or_else(|| panic!("z{level} tile must build from 4 children"));
+            assert_eq!(tile.len(), 1024);
+            assert!(tile.chunks_exact(4).all(|p| p[3] == 255), "z{level} tile must be opaque");
+        }
     }
 
     #[test]

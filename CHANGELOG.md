@@ -3,6 +3,24 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.3] - 2026-12-29
+
+Map overview: LOD pyramid up to z5, level-aware aggregation, clearer palette/coastline.
+
+### Added
+
+- LOD levels `z4` (256 blocks/tile) and `z5` (512 blocks/tile); web map min zoom lowered to 0.02x
+  so low-zoom overview requests z4/z5 tiles (tens of tiles at 0.1x instead of hundreds).
+
+### Changed
+
+- Level-aware LOD aggregation: `z1` keeps medoid; `z2..z5` use smoothed dominant-class
+  (water vs land) aggregation with water tie-break to suppress isolated bottom/stone noise while
+  keeping continents, coastlines and rivers crisp; all tiles still require 4 children and are opaque.
+- `render_chunk()` palette: darker dense forest/leaves, lighter soft grass, warm beige sand (no
+  acid yellow), clean blue water depth ramp independent of floor colour, stronger 1-px coastline
+  contour on land side. `RENDER_VERSION` bumped to 4.
+
 ## [1.2.2] - 2026-12-29
 
 Map visual pipeline fix: calmer palette, clean blue water ramp, contrast-preserving LOD aggregation.

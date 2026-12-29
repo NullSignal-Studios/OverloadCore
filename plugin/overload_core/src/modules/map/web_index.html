@@ -126,7 +126,8 @@
   const btnCenter = document.getElementById('btn-center');
   const btnGrid = document.getElementById('btn-grid');
   const BASE_SCALE = 2;
-  const MAX_LOD = 3;
+  const MAX_LOD = 5;
+  const MIN_ZOOM = 0.02;
   const TILE_PX_TARGET = 64;
   const MAX_CONCURRENT_FETCHES = 1;
   const state = {
@@ -571,7 +572,7 @@
     if (first) {
       const settings = meta.settings || {};
       if (typeof settings.default_zoom === 'number' && settings.default_zoom > 0) {
-        state.view.zoom = clamp(settings.default_zoom, 0.25, 32);
+        state.view.zoom = clamp(settings.default_zoom, MIN_ZOOM, 32);
       }
       zoomLabel.textContent = state.view.zoom.toFixed(1) + '×';
     }
@@ -698,7 +699,7 @@
   }
 
   function setZoom(nextZoom, anchorX, anchorY) {
-    nextZoom = clamp(nextZoom, 0.25, 32);
+    nextZoom = clamp(nextZoom, MIN_ZOOM, 32);
     const before = screenToWorld(anchorX, anchorY);
     state.view.zoom = nextZoom;
     const after = screenToWorld(anchorX, anchorY);
