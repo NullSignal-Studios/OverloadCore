@@ -86,6 +86,8 @@ pub struct MapConfig {
     pub backfill_batch_size: usize,
     /// Built-in read-only web map server (independent from `ai_api`).
     pub web: MapWebConfig,
+    /// Disk backfill settings.
+    pub backfill: BackfillConfig,
 }
 
 impl Default for MapConfig {
@@ -100,6 +102,7 @@ impl Default for MapConfig {
             tile_storage: "sqlite".into(),
             backfill_batch_size: 8,
             web: MapWebConfig::default(),
+            backfill: BackfillConfig::default(),
         }
     }
 }
@@ -901,6 +904,24 @@ impl Default for UpdatesConfig {
             channel: "stable".into(),
             check_interval_hours: 12,
             notify_admins_on_join: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackfillConfig {
+    pub batch_size: usize,
+    pub min_tps_threshold: f64,
+    pub pause_if_players_online: bool,
+}
+
+impl Default for BackfillConfig {
+    fn default() -> Self {
+        Self {
+            batch_size: 4,
+            min_tps_threshold: 15.0,
+            pause_if_players_online: false,
         }
     }
 }

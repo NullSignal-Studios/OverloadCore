@@ -3,6 +3,24 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.1.1] — 2026-12-29
+
+Patch release: safe disk backfill for the map module via `read_saved_chunk`.
+
+### Added
+
+- **Disk backfill for `map`**: `/map backfill disk [radius] [--force]` renders existing on-disk chunks
+  without loading them into memory; `/map backfill status|pause|resume|cancel` for control; progress
+  (scanned/rendered/skipped/pending/remaining).
+- `[map.backfill]` config: `batch_size`, `min_tps_threshold`, `pause_if_players_online`.
+- Auto-pause on low TPS / online players; idempotent (skips existing tiles unless `--force`).
+- Async `read_saved_chunk` reads with per-read timeout; tiles written via `map_upsert_tile`
+  (`BEGIN IMMEDIATE`).
+
+### Changed
+
+- Package version `1.1.0` → `1.1.1`.
+
 ## [1.1.0] — 2026-12-28
 
 Minor release: world pre-generation module and map backfill/hillshading.

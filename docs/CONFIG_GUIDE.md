@@ -280,3 +280,8 @@ public_url = ""
 - enabled (default true), max_chunks_per_tick (4), pause_tps_threshold (15.0),
   pause_if_players_online (false), shape_default ("square").
 - Task persisted in pregen_task (SQLite); restored on restart.
+
+## [map.backfill] (v1.1.1)
+
+- atch_size (4), min_tps_threshold (15.0), pause_if_players_online (false).
+- Reads saved chunks from disk, renders tiles, writes via map_upsert_tile (BEGIN IMMEDIATE).

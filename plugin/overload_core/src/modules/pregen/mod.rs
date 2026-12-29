@@ -201,17 +201,19 @@ pub fn status_value() -> serde_json::Value {
 
 // --- commands ---
 pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
-    event.commands.push(Command::new("pregen start <radius:integer> [shape:word] [dim:word]"));
-    event.commands.push(Command::new("pregen pause"));
-    event.commands.push(Command::new("pregen resume"));
-    event.commands.push(Command::new("pregen cancel"));
-    event.commands.push(Command::new("pregen status"));
+    event.commands.push(Command::new("overload pregen start <radius:integer> [shape:word] [dim:word]"));
+    event.commands.push(Command::new("overload pregen pause"));
+    event.commands.push(Command::new("overload pregen resume"));
+    event.commands.push(Command::new("overload pregen cancel"));
+    event.commands.push(Command::new("overload pregen status"));
 }
 
 pub fn run_mod_command(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut RunModCommandEvent<'_>) -> Flow {
     let Some(root) = event.command.literals.first() else { return Flow::Continue; };
-    if root.to_ascii_lowercase() != "pregen" { return Flow::Continue; }
-    let sub = event.command.literals.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    if root.to_ascii_lowercase() != "overload" { return Flow::Continue; }
+    let second = event.command.literals.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    if second != "pregen" { return Flow::Continue; }
+    let sub = event.command.literals.get(2).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
     // permission
     let is_console = matches!(event.source, CommandSource::Console { .. });
     if !is_console {
@@ -283,7 +285,7 @@ pub fn run_mod_command(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut
             }
         }
         _ => {
-            let _ = host.commands().feedback(colored("Usage: /pregen start|pause|resume|cancel|status", "red"));
+            let _ = host.commands().feedback(colored("Usage: /overload pregen start|pause|resume|cancel|status", "red"));
         }
     }
     Flow::Cancel

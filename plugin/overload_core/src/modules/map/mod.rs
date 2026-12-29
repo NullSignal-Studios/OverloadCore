@@ -10,11 +10,13 @@ use std::{
 };
 
 use mod_api::{
-    BlockChangedByEvent, Command, CommandSource, Flow, Heightmap, HostBlockStates, LevelHost,
-    RegisterCommandsEvent, RunModCommandEvent, ServerHost, Text, TextHover,
+    BlockChangedByEvent, Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow, Heightmap,
+    HostBlockStates, LevelHost, RegisterCommandsEvent, RunModCommandEvent, ServerHost, Text, TextHover,
     text::{TextClick, TextStyle},
 };
 use serde_json::{Value, json};
+
+// SectionData/SavedChunkState are not publicly named; use Debug formatting and type inference.
 
 mod web;
 
@@ -51,6 +53,23 @@ struct MapPlayerSnapshot {
     authenticated: bool,
 }
 
+#[derive(Clone, Debug)]
+struct BackfillTask {
+    dim: String,
+    positions: Vec<(i32, i32)>,
+    cursor: usize,
+    // read_id -> (cx, cz, ticks_waited)
+    pending: std::collections::HashMap<u64, (i32, i32, u32)>,
+    force: bool,
+    radius: i32,
+    scanned: u64,
+    rendered: u64,
+    skipped: u64,
+    paused: bool,
+    pause_reason: Option<String>,
+    done: bool,
+}
+
 struct MapState {
     config: MapConfig,
     tables_ready: bool,
@@ -62,6 +81,7 @@ struct MapState {
     hidden_players: HashSet<u128>,
     known_warp_ids: HashSet<String>,
     dimensions: Vec<String>,
+    backfill: Option<BackfillTask>,
 }
 
 impl Default for MapState {
@@ -77,6 +97,7 @@ impl Default for MapState {
             hidden_players: HashSet::new(),
             known_warp_ids: HashSet::new(),
             dimensions: Vec::new(),
+            backfill: None,
         }
     }
 }
@@ -525,6 +546,7 @@ impl OverloadModule for MapModule {
             sync_essential_overlays(api);
             render_pass(host, api);
         }
+        process_backfill(host, api);
     }
 }
 
@@ -596,7 +618,7 @@ pub fn run_mod_command(
         Some("hide") => cmd_set_hidden(host, api, event.source, true),
         Some("show") => cmd_set_hidden(host, api, event.source, false),
         Some("render") => cmd_render(host, api, event.source),
-        Some("backfill") | Some("fullrender") => cmd_backfill(host, api, event.source),
+        Some("backfill") | Some("fullrender") => cmd_backfill(host, api, event.source, event.command),
         Some(_) => vec![plain(
             "Usage: /map, /map layers, /map hide, /map show, /map render, /map backfill",
         )],
@@ -847,9 +869,10 @@ fn cmd_render(
 }
 
 fn cmd_backfill(
-    host: &mut dyn ServerHost,
+    _host: &mut dyn ServerHost,
     api: &OverloadAPI,
     source: &CommandSource,
+    invocation: &CommandInvocation,
 ) -> Vec<Text> {
     if !has_perm(api, source, PERM_MAP_ADMIN) {
         return vec![red(format!(
@@ -859,23 +882,210 @@ fn cmd_backfill(
     if !is_enabled() {
         return vec![map_disabled()];
     }
-    let dim = "minecraft:overworld".to_owned();
-    let mut queued = 0usize;
-    let radius = 8i32;
-    for cx in -radius..=radius {
-        for cz in -radius..=radius {
-            if let Some(level) = host.level(&dim) {
-                if let Some(chunk) = level.chunk_ref(host, [cx, cz]) {
-                    if chunk.loaded(host) {
-                        mark_dirty_with_priority(&dim, cx, cz, false);
-                        queued += 1;
+    let sub = invocation.literals.get(2).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    match sub.as_str() {
+        "status" => {
+            let st = state();
+            match &st.backfill {
+                Some(b) => vec![plain(format!(
+                    "backfill: {} scanned={} rendered={} skipped={} pending={} remaining={}",
+                    if b.paused { "paused" } else if b.done { "done" } else { "running" },
+                    b.scanned, b.rendered, b.skipped, b.pending.len(),
+                    b.positions.len().saturating_sub(b.cursor)
+                ))],
+                None => vec![plain("backfill: idle")],
+            }
+        }
+        "pause" => {
+            let mut st = state();
+            if let Some(b) = st.backfill.as_mut() { b.paused = true; b.pause_reason = Some("manual".into()); }
+            vec![plain("backfill paused")]
+        }
+        "resume" => {
+            let mut st = state();
+            if let Some(b) = st.backfill.as_mut() { b.paused = false; b.pause_reason = None; }
+            vec![plain("backfill resumed")]
+        }
+        "cancel" => {
+            let mut st = state();
+            st.backfill = None;
+            vec![plain("backfill cancelled")]
+        }
+        "disk" | "" => {
+            let radius = invocation.arguments.iter().find(|a| a.name == "radius")
+                .and_then(|a| match a.value { CommandArgumentValue::Integer(v) => Some(v as i32), _ => None })
+                .unwrap_or(64).clamp(1, 256);
+            let force = invocation.literals.iter().any(|l| l == "--force");
+            let mut positions = Vec::new();
+            for cx in -radius..=radius {
+                for cz in -radius..=radius {
+                    positions.push((cx, cz));
+                }
+            }
+            let mut st = state();
+            st.backfill = Some(BackfillTask {
+                dim: "minecraft:overworld".into(),
+                positions,
+                cursor: 0,
+                pending: std::collections::HashMap::new(),
+                force,
+                radius,
+                scanned: 0,
+                rendered: 0,
+                skipped: 0,
+                paused: false,
+                pause_reason: None,
+                done: false,
+            });
+            vec![green(format!("disk backfill started: radius {radius}"))]
+        }
+        _ => vec![plain("Usage: /map backfill [disk [radius] [--force]] | status | pause | resume | cancel")],
+    }
+}
+
+fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
+    let mut st = state();
+    let Some(mut task) = st.backfill.clone() else { return; };
+    if task.done || task.paused {
+        st.backfill = Some(task);
+        return;
+    }
+    let (rate, _) = host.tick_stats();
+    let tps = if rate.is_finite() && rate > 0.0 { rate } else { 20.0 };
+    let cfg = st.config.clone();
+    let online = api.sessions().all().len();
+    if tps < cfg.backfill.min_tps_threshold as f32 {
+        task.paused = true;
+        task.pause_reason = Some(format!("TPS {:.1}", tps));
+        st.backfill = Some(task);
+        return;
+    }
+    if cfg.backfill.pause_if_players_online && online > 0 {
+        task.paused = true;
+        task.pause_reason = Some("players online".into());
+        st.backfill = Some(task);
+        return;
+    }
+    let db = match api.storage() { Ok(d) => d, Err(_) => { st.backfill = Some(task); return; } };
+    let batch = cfg.backfill.batch_size.max(1);
+    let mut started = 0usize;
+    let pending_ids: Vec<u64> = task.pending.keys().copied().collect();
+    for rid in pending_ids {
+        let level = match host.level(&task.dim) { Some(l) => l, None => break };
+        let state_str = level.saved_chunk_state(host, rid).map(|s| format!("{:?}", s));
+        match state_str.as_deref() {
+            Some("Ready") => {
+                let sections = level.saved_chunk_take(host, rid);
+                let (cx, cz, _) = task.pending.remove(&rid).unwrap();
+                task.scanned += 1;
+                let rendered = sections.as_deref().map(|secs| {
+                    let block_states = host.block_states();
+                    let mut heights = vec![0i16; 256];
+                    let mut colors = vec![0u8; 256 * 4];
+                    let mut sorted: Vec<_> = secs.iter().collect();
+                    sorted.sort_by_key(|s| s.y);
+                    for z in 0..16i32 {
+                        for x in 0..16i32 {
+                            let idx = (x + z * 16) as usize;
+                            let mut found = false;
+                            for sec in sorted.iter().rev() {
+                                for ly in (0..16i32).rev() {
+                                    let bi = ((ly << 8) | (z << 4) | x) as usize;
+                                    if bi >= sec.blocks.len() { continue; }
+                                    let pal_idx = sec.blocks[bi] as usize;
+                                    if pal_idx >= sec.block_palette.len() { continue; }
+                                    let name = &sec.block_palette[pal_idx];
+                                    if name.contains("air") { continue; }
+                                    let state_handle = match host.block_state_id(name) { Some(h) => h, None => continue };
+                                    let color_id = match block_states.map_color(state_handle) { Some(c) => c, None => continue };
+                                    if color_id == 0 { continue; }
+                                    let solid = block_states.is_solid_render(state_handle).unwrap_or(false);
+                                    if !solid {
+                                        if colors[idx * 4 + 3] == 0 {
+                                            heights[idx] = (sec.y * 16 + ly) as i16;
+                                            let packed = (color_id.min(63) << 2) | 2;
+                                            let rgba = block_states.map_color_rgba(packed).unwrap_or([0, 0, 0, 0]);
+                                            colors[idx * 4..idx * 4 + 4].copy_from_slice(&rgba);
+                                        }
+                                        continue;
+                                    }
+                                    heights[idx] = (sec.y * 16 + ly + 1) as i16;
+                                    let packed = (color_id.min(63) << 2) | 2;
+                                    let rgba = block_states.map_color_rgba(packed).unwrap_or([0, 0, 0, 0]);
+                                    colors[idx * 4..idx * 4 + 4].copy_from_slice(&rgba);
+                                    found = true;
+                                    break;
+                                }
+                                if found { break; }
+                            }
+                        }
+                    }
+                    // shading
+                    for z in 0..16i32 {
+                        for x in 0..16i32 {
+                            let idx = (x + z * 16) as usize;
+                            if colors[idx * 4 + 3] == 0 { continue; }
+                            let height = i32::from(heights[idx]);
+                            let east = if x < 15 { i32::from(heights[(x + 1 + z * 16) as usize]) } else { height };
+                            let south = if z < 15 { i32::from(heights[(x + (z + 1) * 16) as usize]) } else { height };
+                            let average = (east + south) / 2;
+                            let factor = if height > average { 1.08f32 } else if height < average { 0.88f32 } else { 1.0f32 };
+                            if (factor - 1.0).abs() > f32::EPSILON {
+                                for channel in 0..3 {
+                                    let value = (f32::from(colors[idx * 4 + channel]) * factor).round() as i32;
+                                    colors[idx * 4 + channel] = value.clamp(0, 255) as u8;
+                                }
+                            }
+                        }
+                    }
+                    if colors.iter().all(|&b| b == 0) { None } else { Some((colors, heights)) }
+                }).flatten();
+                if let Some((colors, heights)) = rendered {
+                    let _ = db.map_upsert_tile(&task.dim, cx, cz, &colors, &heights);
+                    task.rendered += 1;
+                } else {
+                    task.skipped += 1;
+                }
+            }
+            Some("Failed") | Some("Absent") => {
+                let (cx, cz, _) = task.pending.remove(&rid).unwrap();
+                task.scanned += 1;
+                task.skipped += 1;
+                let _ = (cx, cz);
+            }
+            _ => {
+                if let Some(e) = task.pending.get_mut(&rid) {
+                    e.2 += 1;
+                    if e.2 > 50 {
+                        let (cx, cz, _) = task.pending.remove(&rid).unwrap();
+                        task.scanned += 1;
+                        task.skipped += 1;
+                        let _ = (cx, cz);
                     }
                 }
             }
         }
     }
-    state().next_render = std::time::Instant::now();
-    vec![green(format!("map backfill queued: {queued} loaded chunks"))]
+    while started < batch && task.cursor < task.positions.len() {
+        let (cx, cz) = task.positions[task.cursor];
+        task.cursor += 1;
+        if !task.force {
+            if let Ok(Some(_)) = db.map_tile(&task.dim, cx, cz) {
+                task.scanned += 1;
+                task.skipped += 1;
+                continue;
+            }
+        }
+        let level = match host.level(&task.dim) { Some(l) => l, None => break };
+        match level.read_saved_chunk(host, [cx, cz]) {
+            Some(rid) => { task.pending.insert(rid, (cx, cz, 0)); started += 1; }
+            None => { task.scanned += 1; task.skipped += 1; }
+        }
+    }
+    if task.cursor >= task.positions.len() && task.pending.is_empty() {
+        task.done = true;
+    }
+    st.backfill = Some(task);
 }
 
 // --- ai_api / web read helpers -------------------------------------------------------------

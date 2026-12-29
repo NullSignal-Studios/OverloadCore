@@ -149,3 +149,9 @@ missing scope → `403`. The web map (`map.web`) has no auth: only `GET`/`HEAD` 
 - /pregen start <radius> [square|circle] [dim] - start spiral pre-generation (node overload.admin.pregen).
 - /pregen pause / esume / cancel / status - control and inspect progress (%, chunks/s, ETA).
 - /map backfill (alias /map fullrender) - enqueue already-loaded chunks for rendering (low priority).
+
+## v1.1.1 additions
+
+- /map backfill disk [radius] [--force] - safe disk backfill via read_saved_chunk (no chunk loading).
+- /map backfill status|pause|resume|cancel - control and inspect progress.
+- [map.backfill]: batch_size, min_tps_threshold, pause_if_players_online.

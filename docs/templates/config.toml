@@ -152,6 +152,11 @@ default_zoom = 1
 tile_storage = "sqlite"
 backfill_batch_size = 8
 
+[map.backfill]
+batch_size = 4
+min_tps_threshold = 15.0
+pause_if_players_online = false
+
 [map.web]
 enabled = true
 bind = "127.0.0.1:8088"
