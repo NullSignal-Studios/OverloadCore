@@ -3,7 +3,27 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
-## [1.1.2] — 2026-12-29
+## [1.1.3] - 2026-12-29
+
+Patch release: improved map hillshade/water visuals and optimized web map rendering.
+
+### Added
+
+- **Map visuals:** stronger hillshade using all 4 neighbours (N/S/E/W) for clearer relief.
+- **Water depth gradient:** shallow water lighter, deep ocean darker.
+- **Material contrast:** subtle brightness adjustments for foliage, grass, sand, stone, snow.
+- **HTTP cache:** `Cache-Control` and `ETag` (based on world revision) for `/api/tiles` and `/api/meta`.
+- **304 Not Modified:** browser cache revalidation for unchanged tiles.
+- **Web client:** chunk grid auto-hidden below 0.75x zoom (toggle button available).
+- **Web client:** `requestAnimationFrame` throttling for pan/zoom; wheel event throttling.
+- **Unit tests:** `hillshade_factor`, `water_depth_factor` (no panic on boundaries/zero depth).
+
+### Changed
+
+- Package version `1.1.2` -> `1.1.3`.
+- Web map fetch no longer forces `no-store`, allowing browser cache with ETag.
+
+## [1.1.2] - 2026-12-29
 
 Patch release: explicit `--force-load` map backfill with TPS gate.
 

@@ -42,6 +42,32 @@ const STANDARD_DIMENSIONS: [&str; 3] = [
 ];
 const MAX_DIRTY_QUEUE: usize = 4096;
 
+/// Compute hillshade factor from height differences with 4 neighbours.
+/// Returns a factor in [0.72, 1.22]. Pure function for testing.
+pub fn hillshade_factor(_height: i32, north: i32, south: i32, west: i32, east: i32) -> f32 {
+    let dx = (east - west) as f32;
+    let dz = (south - north) as f32;
+    let slope = (dx * dx + dz * dz).sqrt();
+    let aspect = dx + dz;
+    let factor = if aspect > 0.5 {
+        1.0 + (slope / 32.0).min(0.18)
+    } else if aspect < -0.5 {
+        1.0 - (slope / 32.0).min(0.22)
+    } else {
+        1.0 - (slope / 64.0).min(0.08)
+    };
+    factor.clamp(0.72, 1.22)
+}
+
+/// Compute water depth brightness factor. Shallow = lighter, deep = darker.
+/// depth of 0 or negative returns 1.0 (no adjustment).
+pub fn water_depth_factor(depth: i32) -> f32 {
+    if depth <= 0 {
+        return 1.0;
+    }
+    (1.0 - (depth as f32 / 16.0).min(1.0) * 0.35).max(0.65)
+}
+
 #[derive(Clone, Debug)]
 struct MapPlayerSnapshot {
     uuid: u128,
@@ -283,6 +309,35 @@ fn render_chunk(
     let mut colors = vec![0u8; 256 * 4];
     let base_x = cx.saturating_mul(16);
     let base_z = cz.saturating_mul(16);
+    // Pre-compute water depth per column for gradient.
+    let mut water_depth = vec![0i32; 256];
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let idx = (x + z * 16) as usize;
+            let top_y = i32::from(heightmap[idx]) - 1;
+            let wx = base_x + x;
+            let wz = base_z + z;
+            // Check if top block is water.
+            let top_state = level.block_state(host, [wx, top_y, wz]);
+            let is_water = top_state
+                .and_then(|s| host.block_state_string(s))
+                .map(|s| s.starts_with("minecraft:water"))
+                .unwrap_or(false);
+            if is_water {
+                // Scan down to find the floor.
+                let mut floor_y = top_y;
+                for y in (top_y.saturating_sub(32)..top_y).rev() {
+                    let Some(bs) = level.block_state(host, [wx, y, wz]) else { continue; };
+                    if block_states.is_air(bs).unwrap_or(false) { continue; }
+                    let name = host.block_state_string(bs).unwrap_or_default();
+                    if name.starts_with("minecraft:water") { continue; }
+                    floor_y = y;
+                    break;
+                }
+                water_depth[idx] = (top_y - floor_y).max(1);
+            }
+        }
+    }
     for z in 0..16i32 {
         for x in 0..16i32 {
             let idx = (x + z * 16) as usize;
@@ -316,14 +371,41 @@ fn render_chunk(
             if let Some((y, color_id)) = chosen.or(fallback) {
                 heights[idx] = y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
                 let packed = (color_id.min(63) << 2) | 2;
-                let rgba = block_states
+                let mut rgba = block_states
                     .map_color_rgba(packed)
                     .unwrap_or([0, 0, 0, 0]);
+                // Material contrast: subtle brightness adjustments for natural palette.
+                let name = level.block_state(host, [wx, y, wz])
+                    .and_then(|s| host.block_state_string(s))
+                    .unwrap_or_default();
+                let brightness = if name.contains("leaves") || name.contains("foliage") {
+                    0.92f32
+                } else if name.contains("grass") {
+                    0.95f32
+                } else if name.contains("sand") {
+                    1.05f32
+                } else if name.contains("stone") || name.contains("rock") {
+                    0.97f32
+                } else if name.contains("snow") {
+                    1.03f32
+                } else {
+                    1.0f32
+                };
+                for c in 0..3usize {
+                    rgba[c] = (f32::from(rgba[c]) * brightness).round().clamp(0.0, 255.0) as u8;
+                }
+                // Water depth gradient: shallow = lighter, deep = darker.
+                if water_depth[idx] > 0 {
+                    let factor = water_depth_factor(water_depth[idx]);
+                    for c in 0..3usize {
+                        rgba[c] = (f32::from(rgba[c]) * factor).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
                 colors[idx * 4..idx * 4 + 4].copy_from_slice(&rgba);
             }
         }
     }
-    // Light height-based relief shading against the east/south neighbours.
+    // Stronger hillshade: use all 4 neighbours (N/S/E/W) for relief.
     for z in 0..16i32 {
         for x in 0..16i32 {
             let idx = (x + z * 16) as usize;
@@ -331,8 +413,8 @@ fn render_chunk(
                 continue;
             }
             let height = i32::from(heights[idx]);
-            let east = if x < 15 {
-                i32::from(heights[(x + 1 + z * 16) as usize])
+            let north = if z > 0 {
+                i32::from(heights[(x + (z - 1) * 16) as usize])
             } else {
                 height
             };
@@ -341,14 +423,18 @@ fn render_chunk(
             } else {
                 height
             };
-            let average = (east + south) / 2;
-            let factor = if height > average {
-                1.08f32
-            } else if height < average {
-                0.88f32
+            let west = if x > 0 {
+                i32::from(heights[((x - 1) + z * 16) as usize])
             } else {
-                1.0f32
+                height
             };
+            let east = if x < 15 {
+                i32::from(heights[(x + 1 + z * 16) as usize])
+            } else {
+                height
+            };
+            // Slope magnitude from all 4 neighbours.
+            let factor = hillshade_factor(height, north, south, west, east);
             if (factor - 1.0).abs() > f32::EPSILON {
                 for channel in 0..3 {
                     let value = (f32::from(colors[idx * 4 + channel]) * factor).round() as i32;
@@ -381,7 +467,6 @@ fn render_pass(host: &mut dyn ServerHost, api: &OverloadAPI) {
     };
     for (dim, cx, cz) in jobs {
         let Some((colors, heights)) = render_chunk(host, &dim, cx, cz) else {
-            api.logger().warn(host, &format!("map: render_chunk None for {} ({}, {})", dim, cx, cz));
             continue;
         };
         if let Err(error) = db.map_upsert_tile(&dim, cx, cz, &colors, &heights) {
@@ -954,7 +1039,7 @@ fn cmd_backfill(
             let force_load = force_load && cfg_fl_enabled;
             let radius = invocation.arguments.iter().find(|a| a.name == "radius")
                 .and_then(|a| match a.value { CommandArgumentValue::Integer(v) => Some(v as i32), _ => None })
-                .unwrap_or(64).clamp(1, 256);
+                .unwrap_or(64).clamp(1, 1024);
             if force_load {
                 let cap = state().config.backfill.force_load_max_radius.max(1);
                 if radius > cap {
@@ -1283,6 +1368,49 @@ pub(crate) fn api_overlays_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hillshade_factor_flat() {
+        // Flat terrain: all neighbours same height.
+        let f = hillshade_factor(10, 10, 10, 10, 10);
+        assert!((f - 1.0).abs() < 0.01, "flat should be ~1.0, got {}", f);
+    }
+
+    #[test]
+    fn hillshade_factor_clamped() {
+        // Extreme height difference should be clamped.
+        let f = hillshade_factor(0, 100, -100, 100, -100);
+        assert!(f >= 0.72 && f <= 1.22, "clamped range, got {}", f);
+    }
+
+    #[test]
+    fn hillshade_factor_no_panic_at_boundaries() {
+        // Chunk boundary: neighbours equal to self.
+        let f = hillshade_factor(i32::MIN, i32::MIN, i32::MIN, i32::MIN, i32::MIN);
+        assert!(f.is_finite());
+        let f2 = hillshade_factor(i32::MAX, i32::MAX, i32::MAX, i32::MAX, i32::MAX);
+        assert!(f2.is_finite());
+    }
+
+    #[test]
+    fn water_depth_factor_zero() {
+        assert_eq!(water_depth_factor(0), 1.0);
+        assert_eq!(water_depth_factor(-1), 1.0);
+    }
+
+    #[test]
+    fn water_depth_factor_shallow() {
+        let f = water_depth_factor(1);
+        assert!(f > 0.9, "shallow should be light, got {}", f);
+    }
+
+    #[test]
+    fn water_depth_factor_deep() {
+        let f = water_depth_factor(16);
+        assert!(f <= 0.65, "deep should be dark, got {}", f);
+        let f2 = water_depth_factor(32);
+        assert_eq!(f, f2, "should clamp at 16");
+    }
 
     #[test]
     fn overlay_api_registers_updates_and_removes_markers_and_regions() {
