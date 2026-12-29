@@ -97,7 +97,7 @@
   <div class="brand">OVERLOAD<span>MAP</span></div>
   <select id="dim" title="Измерение"></select>
   <button id="btn-center" title="Центр на спавне">⌖ Центр на спавне</button>
-  <button id="btn-grid" title="Сетка чанков">Grid</button>
+  <button id="btn-grid" title="Сетка чанков">Grid (off)</button>
   <div class="zoom">
     <button id="btn-minus" title="Уменьшить">−</button>
     <span id="zoom-label">1.0×</span>
@@ -143,6 +143,9 @@
     refreshMs: 3000,
     windowKey: '',
     windowEtag: null,
+    currentLevel: -1,
+    fallbackLevel: null,
+    tileLevels: new Set(),
     revalidate: false,
     lastUpdate: 0,
     tileBusy: false,
@@ -214,6 +217,51 @@
     ctx.fillText(text, x, y);
   }
 
+  function pickFallbackLevel(level) {
+    const s = scale();
+    let best = null;
+    for (const lv of state.tileLevels) {
+      if (lv === level) continue;
+      const ts = blocksPerTile(lv) * s;
+      if (ts < 12) continue; // too fine to draw as an underlay without spamming drawImage
+      if (best === null || Math.abs(lv - level) < Math.abs(best - level)) best = lv;
+    }
+    return best;
+  }
+
+  function drawLevelTiles(level) {
+    const w = canvas.clientWidth || window.innerWidth;
+    const h = canvas.clientHeight || window.innerHeight;
+    const s = scale();
+    const bs = blocksPerTile(level);
+    const left = state.view.x - w / (2 * s), right = state.view.x + w / (2 * s);
+    const top = state.view.z - h / (2 * s), bottom = state.view.z + h / (2 * s);
+    const minX = Math.floor(left / bs) - 1, maxX = Math.floor(right / bs) + 1;
+    const minY = Math.floor(top / bs) - 1, maxY = Math.floor(bottom / bs) + 1;
+    const prefix = state.dim + ':' + level + ':';
+    const ts = bs * s;
+    for (let tx = minX; tx <= maxX; tx++) {
+      for (let ty = minY; ty <= maxY; ty++) {
+        const tile = state.tiles.get(prefix + tx + ',' + ty);
+        if (!tile) continue;
+        const pos = worldToScreen(tx * bs, ty * bs);
+        if (pos[0] + ts < 0 || pos[1] + ts < 0 || pos[0] > w || pos[1] > h) continue;
+        // Pixel-aligned destination rect avoids 1px seams between neighbouring tiles.
+        const x0 = Math.floor(pos[0]);
+        const y0 = Math.floor(pos[1]);
+        const x1 = Math.ceil(pos[0] + ts);
+        const y1 = Math.ceil(pos[1] + ts);
+        ctx.drawImage(tile.canvas, x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+      }
+    }
+  }
+
+  function refreshTileLevels() {
+    const levels = new Set();
+    for (const tile of state.tiles.values()) levels.add(tile.z);
+    state.tileLevels = levels;
+  }
+
   function draw() {
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
@@ -249,21 +297,13 @@
       }
     }
 
-    // LOD pyramid tiles at the level chosen for the current zoom.
-    const minX = Math.floor(left / bs) - 1, maxX = Math.floor(right / bs) + 1;
-    const minY = Math.floor(top / bs) - 1, maxY = Math.floor(bottom / bs) + 1;
-    ctx.imageSmoothingEnabled = level > 0;
-    const prefix = state.dim + ':' + level + ':';
-    const ts = bs * s;
-    for (let tx = minX; tx <= maxX; tx++) {
-      for (let ty = minY; ty <= maxY; ty++) {
-        const tile = state.tiles.get(prefix + tx + ',' + ty);
-        if (!tile) continue;
-        const pos = worldToScreen(tx * bs, ty * bs);
-        if (pos[0] + ts < 0 || pos[1] + ts < 0 || pos[0] > w || pos[1] > h) continue;
-        ctx.drawImage(tile.canvas, pos[0], pos[1], ts, ts);
-      }
-    }
+    // LOD pyramid tiles: draw a cached neighbouring level as fallback first, then overlay
+    // tiles of the current level per-tile as they are available (no black flash on z switch).
+    // Nearest-neighbour sampling keeps coasts/water crisp instead of blurry bilinear mush.
+    ctx.imageSmoothingEnabled = false;
+    const fallback = pickFallbackLevel(level);
+    if (fallback !== null) drawLevelTiles(fallback);
+    drawLevelTiles(level);
 
     // Region overlays (clans / nations / claims).
     for (const region of state.overlays.regions || []) {
@@ -415,22 +455,38 @@
         const rgba = decodeContainer(data);
         if (!rgba) continue;
         state.tiles.set(key, { z: z, x: x, y: y, version: version, canvas: tileCanvasFromRgba(rgba) });
+        state.tileLevels.add(z);
         changed = true;
       }
     }
     return changed;
   }
 
-  function pruneTiles(level, win) {
-    const prefix = state.dim + ':' + level + ':';
-    const pad = 4;
+  function pruneTiles(level) {
+    // Keep the active level plus a neighbouring cached level as zoom-switch fallback.
+    const keepLevels = new Set([level]);
+    if (state.currentLevel >= 0) keepLevels.add(state.currentLevel);
+    if (state.fallbackLevel !== null) keepLevels.add(state.fallbackLevel);
+    const w = canvas.clientWidth || window.innerWidth;
+    const h = canvas.clientHeight || window.innerHeight;
+    const s = scale();
+    const left = state.view.x - w / (2 * s), right = state.view.x + w / (2 * s);
+    const top = state.view.z - h / (2 * s), bottom = state.view.z + h / (2 * s);
     const keep = new Set();
-    for (let x = win.minX - pad; x <= win.maxX + pad; x++) {
-      for (let y = win.minY - pad; y <= win.maxY + pad; y++) keep.add(prefix + x + ',' + y);
+    const pad = 6;
+    for (const lv of keepLevels) {
+      const bs = blocksPerTile(lv);
+      const minX = Math.floor(left / bs) - pad, maxX = Math.floor(right / bs) + pad;
+      const minY = Math.floor(top / bs) - pad, maxY = Math.floor(bottom / bs) + pad;
+      const prefix = state.dim + ':' + lv + ':';
+      for (let x = minX; x <= maxX; x++) {
+        for (let y = minY; y <= maxY; y++) keep.add(prefix + x + ',' + y);
+      }
     }
     for (const key of Array.from(state.tiles.keys())) {
       if (!keep.has(key)) state.tiles.delete(key);
     }
+    refreshTileLevels();
   }
 
   async function fetchJson(url) {
@@ -598,11 +654,15 @@
       const etag = response.headers.get('ETag');
       const buffer = await response.arrayBuffer();
       const changed = applyBatch(buffer);
+      if (level !== state.currentLevel) {
+        if (state.currentLevel >= 0) state.fallbackLevel = state.currentLevel;
+        state.currentLevel = level;
+      }
       state.windowKey = windowKey;
       if (etag) state.windowEtag = etag;
       state.lastUpdate = Date.now();
       setStatus(null);
-      pruneTiles(level, win);
+      pruneTiles(level);
       if (changed) requestDraw();
     } catch (error) {
       setStatus(error.message);
@@ -646,7 +706,8 @@
     state.view.z += before.z - after.z;
     zoomLabel.textContent = nextZoom.toFixed(1) + '×';
     requestDraw();
-    scheduleTiles(120);
+    // Level switch: fetch immediately so the new batch replaces the fallback sooner.
+    scheduleTiles(lodLevel() !== state.currentLevel ? 0 : 120);
   }
 
   function updateCoords(px, py) {

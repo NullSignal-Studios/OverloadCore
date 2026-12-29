@@ -3,6 +3,19 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.1] - 2026-12-29
+
+Map polish: no black flash on zoom level switch, crisp LOD sampling, grid strictly off below 0.75x.
+
+### Changed
+
+- Web map keeps the previously cached LOD level as an underlay while the new level batch loads;
+  current-level tiles overlay per tile as they arrive (no blank frame on z switch).
+- Canvas uses nearest-neighbour sampling with pixel-aligned tile rects (crisp coasts/water, no seams).
+- LOD aggregation rounds averaged colours (no brightness dip on partial tiles; missing quadrants stay
+  transparent and are covered by the fallback level).
+- Chunk grid is never drawn below 0.75x regardless of the toggle/layer state.
+
 ## [1.2.0] - 2026-12-29
 
 Major map module update: backend-only rendering, LOD tile pyramid (z1..z3), per-tile revisions, binary tile API.

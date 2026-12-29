@@ -353,10 +353,12 @@ pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
             }
             let o = (px + py * 16) * 4;
             if sum_a > 0 {
-                out[o] = (sum_r / sum_a) as u8;
-                out[o + 1] = (sum_g / sum_a) as u8;
-                out[o + 2] = (sum_b / sum_a) as u8;
-                out[o + 3] = (sum_a / 4) as u8;
+                // Rounded alpha-weighted average: opaque children keep full alpha/brightness,
+                // missing quadrants stay transparent (covered by the fallback LOD level).
+                out[o] = ((sum_r + sum_a / 2) / sum_a).min(255) as u8;
+                out[o + 1] = ((sum_g + sum_a / 2) / sum_a).min(255) as u8;
+                out[o + 2] = ((sum_b + sum_a / 2) / sum_a).min(255) as u8;
+                out[o + 3] = ((sum_a + 2) / 4).min(255) as u8;
             }
         }
     }
