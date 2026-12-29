@@ -558,7 +558,13 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("map hide"));
     event.commands.push(Command::new("map show"));
     event.commands.push(Command::new("map render"));
-    event.commands.push(Command::new("map backfill").alias("fullrender"));
+    event.commands.push(Command::new("map backfill"));
+    event.commands.push(Command::new("map backfill disk [radius:integer]"));
+    event.commands.push(Command::new("map backfill force [radius:integer]"));
+    event.commands.push(Command::new("map backfill status"));
+    event.commands.push(Command::new("map backfill pause"));
+    event.commands.push(Command::new("map backfill resume"));
+    event.commands.push(Command::new("map backfill cancel"));
 }
 
 fn player_uuid(source: &CommandSource) -> Option<u128> {
@@ -911,11 +917,11 @@ fn cmd_backfill(
             st.backfill = None;
             vec![plain("backfill cancelled")]
         }
-        "disk" | "" => {
+        "disk" | "" | "force" => {
             let radius = invocation.arguments.iter().find(|a| a.name == "radius")
                 .and_then(|a| match a.value { CommandArgumentValue::Integer(v) => Some(v as i32), _ => None })
                 .unwrap_or(64).clamp(1, 256);
-            let force = invocation.literals.iter().any(|l| l == "--force");
+            let force = sub == "force" || invocation.literals.iter().any(|l| l == "force" || l == "--force");
             let mut positions = Vec::new();
             for cx in -radius..=radius {
                 for cz in -radius..=radius {
