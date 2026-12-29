@@ -3,6 +3,18 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.7] - 2026-12-29
+
+Underwater structure muting: deep water strongly darkens submerged blocks, neon cap for bright blocks.
+
+### Changed
+
+- `water_color()`: pure water (r≈g, b>r+40) is replaced with clean blue ramp; non-water blocks
+  (prismarine, sea lanterns, stone) are blended with water — shallow keeps a faint silhouette
+  (structure_weight 0.40→0.03), deep water strongly mutes (≥95% water). Very bright blocks
+  (luminance >180) get an extra neon cap (×0.5) to prevent neon breakthrough.
+- `RENDER_VERSION` bumped to 7.
+
 ## [1.2.6] - 2026-12-29
 
 Biome tints wired into render_chunk (grass/foliage/water) with safe fallback; RENDER_VERSION 5->6.

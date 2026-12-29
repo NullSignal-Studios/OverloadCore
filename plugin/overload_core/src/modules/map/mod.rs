@@ -118,15 +118,42 @@ pub fn water_color(rgba: [u8; 4], depth: i32) -> [u8; 4] {
     }
     let t = ((depth.clamp(1, 24) - 1) as f32 / 23.0).clamp(0.0, 1.0);
     let u = t.powf(0.85);
-    let lerp = |a: f32, b: f32| a + (b - a) * u;
-    // Clean blue ramp: shallow clear light blue -> deep saturated navy. Independent of
-    // the (possibly grey/brown) floor colour underneath.
-    [
-        lerp(100.0, 12.0).round().clamp(0.0, 255.0) as u8,
-        lerp(170.0, 40.0).round().clamp(0.0, 255.0) as u8,
-        lerp(235.0, 105.0).round().clamp(0.0, 255.0) as u8,
-        rgba[3],
-    ]
+    // Clean blue ramp: shallow clear light blue -> deep saturated navy.
+    let water_r = 100.0 + (12.0 - 100.0) * u;   // 100 -> 12
+    let water_g = 170.0 + (40.0 - 170.0) * u;    // 170 -> 40
+    let water_b = 235.0 + (105.0 - 235.0) * u;   // 235 -> 105
+    // Detect if the base colour is a water MapColor (r≈g, b significantly higher).
+    let is_water_base = rgba[0].abs_diff(rgba[1]) < 20 && i32::from(rgba[2]) > i32::from(rgba[0]) + 40;
+    if is_water_base {
+        // Pure water surface: replace entirely with the clean blue ramp.
+        [
+            water_r.round().clamp(0.0, 255.0) as u8,
+            water_g.round().clamp(0.0, 255.0) as u8,
+            water_b.round().clamp(0.0, 255.0) as u8,
+            rgba[3],
+        ]
+    } else {
+        // Underwater structure: blend structure colour with water. Shallow water keeps a
+        // faint silhouette (more structure visible), deep water strongly mutes it. Very
+        // bright blocks (sea lanterns) get an extra neon cap so they never read as surface.
+        let base_lum = (f32::from(rgba[0]) + f32::from(rgba[1]) + f32::from(rgba[2])) / 3.0;
+        let neon_cap = if base_lum > 180.0 { 0.5 } else { 1.0 };
+        // structure_weight: 0.40 at depth 1 -> 0.03 at depth 24, scaled by neon_cap.
+        let structure_weight = (0.40 - 0.37 * u).max(0.03) * neon_cap;
+        let water_weight = 1.0 - structure_weight;
+        [
+            (f32::from(rgba[0]) * structure_weight + water_r * water_weight)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            (f32::from(rgba[1]) * structure_weight + water_g * water_weight)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            (f32::from(rgba[2]) * structure_weight + water_b * water_weight)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            rgba[3],
+        ]
+    }
 }
 
 /// Biome tint for vegetation blocks (grass/leaves/foliage). Falls back to neutral when
@@ -375,7 +402,7 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 6;
+pub const RENDER_VERSION: i64 = 7;
 /// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z5=32x32 chunks,
 /// i.e. 512x512 blocks per tile at z5).
 pub const MAX_LOD_LEVEL: i32 = 5;
@@ -2319,8 +2346,17 @@ mod tests {
         assert!(deep[0] < 60 && deep[1] < 80 && deep[2] < 140, "deep water should be dark navy, got {:?}", deep);
         // Depth clamps at 24.
         assert_eq!(water_color(base, 40), deep);
-        // Water colour ignores floor/base RGB (no grey/brown bottom noise bleeds through).
-        assert_eq!(water_color([120, 100, 80, 255], 8), water_color([200, 200, 200, 255], 8));
+        // Pure water base (r≈g, b>r+40) is replaced with the clean blue ramp.
+        let pure = water_color([179, 179, 255, 255], 8);
+        assert!(pure[2] > pure[0] + 80, "pure water stays clean blue, got {:?}", pure);
+        // Underwater structure (non-water base) is blended: deep water strongly mutes it.
+        let struct_shallow = water_color([200, 180, 60, 255], 2);
+        let struct_deep = water_color([200, 180, 60, 255], 16);
+        let lum = |c: [u8; 4]| i32::from(c[0]) + i32::from(c[1]) + i32::from(c[2]);
+        assert!(lum(struct_deep) < lum(struct_shallow), "deep water mutes more, got {:?} vs {:?}", struct_deep, struct_shallow);
+        // Neon cap: a very bright block (sea lantern) is muted even in shallow water.
+        let neon = water_color([255, 255, 200, 255], 2);
+        assert!(neon[0] < 200 && neon[1] < 220, "neon breakthrough capped, got {:?}", neon);
     }
 
     #[test]
