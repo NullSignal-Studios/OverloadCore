@@ -38,7 +38,7 @@ const SCOPE_READ: &str = "read";
 const SCOPE_INVESTIGATE: &str = "investigate";
 const SCOPE_CONFIG: &str = "config";
 const SCOPE_ACTIONS: &str = "actions";
-// v1.3.1 explicit scopes (backward-compatible with legacy scopes above)
+// explicit scopes (backward-compatible with legacy scopes above)
 const SCOPE_READ_STATUS: &str = "read:status";
 const SCOPE_READ_MAP: &str = "read:map";
 const SCOPE_ADMIN_MODERATE: &str = "admin:moderate";
@@ -176,7 +176,7 @@ fn ai_state() -> MutexGuard<'static, ApiState> {
     AI_STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-// v1.3.1: runtime token state (revoked/rotated) and rate limits.
+// runtime token state (revoked/rotated) and rate limits.
 #[derive(Default)]
 struct TokenRuntime {
     revoked: std::collections::HashSet<String>,
@@ -718,7 +718,7 @@ fn route_request(
     config: &OverloadConfig,
     token: &AiApiTokenConfig,
 ) -> Result<Value, ApiError> {
-    // v1.3.1: token rotation / revocation (requires config scope).
+    // token rotation / revocation (requires config scope).
     if method == "POST" {
         if let Some(rest) = path.strip_prefix("/api/v1/tokens/") {
             let parts: Vec<&str> = rest.split('/').collect();
