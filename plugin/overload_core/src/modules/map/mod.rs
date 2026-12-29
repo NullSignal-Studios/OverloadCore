@@ -503,7 +503,7 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 9;
+pub const RENDER_VERSION: i64 = 10;
 /// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z5=32x32 chunks,
 /// i.e. 512x512 blocks per tile at z5).
 pub const MAX_LOD_LEVEL: i32 = 5;
@@ -1233,8 +1233,10 @@ fn render_chunk(
                 // Transparent surface blocks (ice / frosted ice / water) must be treated
                 // as the visible top of the column instead of being skipped, otherwise the
                 // renderer falls through to the river/lake bed below them.
-                let is_surface =
-                    name.contains("ice") || name.contains("water") || name.contains("frosted_ice");
+                let is_surface = name.contains("ice")
+                    || name.contains("water")
+                    || name.contains("frosted_ice")
+                    || name.contains("snow");
                 // Unknown block ids (no map color) get a safe neutral fallback instead of
                 // being skipped all the way down to the stone/bedrock floor.
                 let unknown = color_id == 0;
