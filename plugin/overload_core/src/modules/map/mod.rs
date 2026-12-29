@@ -539,6 +539,7 @@ impl OverloadModule for MapModule {
             mark_dirty_with_priority(&dim, cx, cz, true);
         }
         let _ = hidden;
+        process_backfill(host, api);
         let due = {
             let mut state = state();
             let now = Instant::now();
@@ -552,7 +553,6 @@ impl OverloadModule for MapModule {
             sync_essential_overlays(api);
             render_pass(host, api);
         }
-        process_backfill(host, api);
     }
 }
 
