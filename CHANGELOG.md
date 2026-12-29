@@ -3,6 +3,25 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.1.2] — 2026-12-29
+
+Patch release: explicit `--force-load` map backfill with TPS gate.
+
+### Added
+
+- **`/map backfill forceload [radius]`** (alias `--force-load`): force-loads chunks via
+  `level.chunk_ref` and renders them through the existing `render_chunk`, with TPS auto-pause and
+  online-player pause.
+- Counters: `scanned`, `loaded`, `rendered`, `skipped`, `errors`, `pending`, `remaining`.
+- `[map.backfill]` config: `force_load_batch_size` (3), `force_load_max_radius` (64),
+  `force_load_enabled` (false), `pause_when_players_online` (true).
+
+### Changed
+
+- Package version `1.1.1` → `1.1.2`.
+- `/map backfill disk` remains safe (no force-load); `read_saved_chunk` path retained but known to
+  return `Missing` for this world.
+
 ## [1.1.1] — 2026-12-29
 
 Patch release: safe disk backfill for the map module via `read_saved_chunk`.

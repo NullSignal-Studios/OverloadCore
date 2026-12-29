@@ -156,6 +156,10 @@ backfill_batch_size = 8
 batch_size = 4
 min_tps_threshold = 15.0
 pause_if_players_online = false
+force_load_batch_size = 3
+force_load_max_radius = 64
+force_load_enabled = false
+pause_when_players_online = true
 
 [map.web]
 enabled = true

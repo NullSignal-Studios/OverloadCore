@@ -914,6 +914,10 @@ pub struct BackfillConfig {
     pub batch_size: usize,
     pub min_tps_threshold: f64,
     pub pause_if_players_online: bool,
+    pub force_load_batch_size: usize,
+    pub force_load_max_radius: i32,
+    pub force_load_enabled: bool,
+    pub pause_when_players_online: bool,
 }
 
 impl Default for BackfillConfig {
@@ -922,6 +926,10 @@ impl Default for BackfillConfig {
             batch_size: 4,
             min_tps_threshold: 15.0,
             pause_if_players_online: false,
+            force_load_batch_size: 3,
+            force_load_max_radius: 64,
+            force_load_enabled: false,
+            pause_when_players_online: true,
         }
     }
 }
