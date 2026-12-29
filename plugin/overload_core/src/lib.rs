@@ -41,6 +41,7 @@ pub(crate) fn runtime() -> Option<&'static OverloadRuntime> {
 fn init_runtime() -> &'static OverloadRuntime {
     RUNTIME.get_or_init(|| {
         let modules: Vec<&'static dyn OverloadModule> = vec![
+            &crate::modules::admin::ADMIN,
             &crate::modules::auth::AUTH,
             &crate::modules::perms::PERMS,
             &crate::modules::economy::ECONOMY,
@@ -210,6 +211,7 @@ impl Hooks for OverloadCore {
     // --- commands ---------------------------------------------------------------------------
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        crate::modules::admin::register_commands(event);
         crate::modules::auth::register_commands(event);
         crate::modules::perms::register_commands(event);
         crate::modules::economy::register_commands(event);
@@ -261,6 +263,10 @@ impl Hooks for OverloadCore {
             return Flow::Continue;
         };
         let flow = crate::modules::auth::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        let flow = crate::modules::admin::run_mod_command(host, rt.api(), event);
         if !matches!(flow, Flow::Continue) {
             return flow;
         }

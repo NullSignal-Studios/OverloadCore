@@ -26,6 +26,7 @@ A disabled module starts no threads and creates no lazy files/tables.
 | Module | Purpose | Main commands |
 | --- | --- | --- |
 | `auth` | Registration/login/password change, Argon2id, rate limits, session gating | `/register`, `/login`, `/changepass` |
+| `admin` | Roles (owner/admin/mod), explicit break-glass bypass (owner only), audit log with secret masking | `/admin ...` |
 | `perms` | Groups, weights, inheritance, wildcard/negative nodes, bootstrap admins, cache | `/perm ...` |
 | `economy` | Integer cents, atomic transactions, configurable currency, optional progressive wealth tax | `/bal`, `/pay`, `/eco`, `/baltop` |
 | `essentials` | Spawn, homes, warps, `/tpa`, private messages, chat prefixes | `/spawn`, `/home`, `/warp`, `/tpa`, `/msg` |

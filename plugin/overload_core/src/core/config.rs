@@ -23,6 +23,7 @@ pub struct OverloadConfig {
     pub antibot: AntiBotConfig,
     pub antigrief: AntiGriefConfig,
     pub perms: PermsConfig,
+    pub admin: AdminConfig,
     pub essentials: EssentialsConfig,
     pub protect: ProtectConfig,
     pub display: DisplayConfig,
@@ -47,6 +48,7 @@ impl Default for OverloadConfig {
             antibot: AntiBotConfig::default(),
             antigrief: AntiGriefConfig::default(),
             perms: PermsConfig::default(),
+            admin: AdminConfig::default(),
             essentials: EssentialsConfig::default(),
             protect: ProtectConfig::default(),
             display: DisplayConfig::default(),
@@ -569,6 +571,41 @@ impl Default for PermsConfig {
         Self {
             enabled: true,
             bootstrap_admins: Vec::new(),
+        }
+    }
+}
+
+/// Admin/break-glass role configuration (v1.3.0).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Master switch for the admin module.
+    pub enabled: bool,
+    /// Explicit owner identifiers (player names or UUID strings). Owners are the only
+    /// principals that may use break-glass / unrestricted bypass. No implicit bypass.
+    pub owners: Vec<String>,
+    /// Treat the server console/RCON as an owner (default false; must be explicit).
+    pub console_owner: bool,
+    /// Break-glass TTL in seconds (0 = disabled). Only owners may activate it.
+    pub break_glass_ttl_secs: u64,
+    /// Audit log destination: "sqlite" (default) or "file".
+    pub audit_destination: String,
+    /// Audit log file path when audit_destination = "file".
+    pub audit_file: String,
+    /// Mask secrets in audit arguments (passwords, tokens, api keys).
+    pub mask_secrets: bool,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            owners: Vec::new(),
+            console_owner: false,
+            break_glass_ttl_secs: 300,
+            audit_destination: "sqlite".into(),
+            audit_file: "admin_audit.log".into(),
+            mask_secrets: true,
         }
     }
 }

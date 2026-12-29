@@ -1,5 +1,6 @@
 //! Built-in OverloadCore modules.
 
+pub mod admin;
 pub mod ai_api;
 pub mod antibot;
 pub mod antigrief;

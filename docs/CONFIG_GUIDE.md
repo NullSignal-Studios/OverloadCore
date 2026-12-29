@@ -85,6 +85,20 @@ Passwords are stored as Argon2id hashes in `auth_users`; hashes never leave the 
 | `enabled` | `true` | Seed groups/nodes |
 | `bootstrap_admins` | `[]` | Nicks granted `admin` on first enable (empty = no auto-admin) |
 
+### `[admin]` — roles and break-glass (v1.3.0)
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `true` | Master switch |
+| `owners` | `[]` | Explicit owner identifiers (names or UUIDs); only owners may use break-glass |
+| `console_owner` | `false` | Treat server console/RCON as owner (must be explicit) |
+| `break_glass_ttl_secs` | `300` | Break-glass duration (0 = disabled) |
+| `audit_destination` | `"sqlite"` | `"sqlite"` or `"file"` |
+| `audit_file` | `"admin_audit.log"` | Used when destination = `"file"` |
+| `mask_secrets` | `true` | Mask passwords/tokens/api keys in audit args |
+
+Commands: `/admin audit [limit]`, `/admin breakglass on|off`, `/admin role <player>`.
+
 ### `[essentials]` — spawn, homes, warps, tpa, msg
 
 | Key | Default | Notes |

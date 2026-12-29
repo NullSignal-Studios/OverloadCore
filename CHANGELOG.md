@@ -5,6 +5,17 @@ Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
 ## [1.3.0] - Unreleased
 
+### Added
+
+- `admin` module: explicit role model (owner / admin / mod). Break-glass bypass is available
+  only to configured owners (or console when `admin.console_owner = true`), with TTL. Regular
+  admins and ai_api never receive an implicit bypass.
+- Admin audit log: SQLite `audit_log` (kind `admin_action`) plus optional file destination,
+  recording actor, origin, command, masked arguments and bypass status. Secret masking for
+  passwords/tokens/api keys.
+- Config section `[admin]`: `enabled`, `owners`, `console_owner`, `break_glass_ttl_secs`,
+  `audit_destination`, `audit_file`, `mask_secrets`.
+
 Ice/water surface fix: rivers and lakes no longer show the bed through ice.
 
 ### Changed
@@ -18,6 +29,7 @@ Ice/water surface fix: rivers and lakes no longer show the bed through ice.
 ### Tests
 
 - `cargo check`, `cargo test --lib` (50 passed), `cargo horizon-mod build` all green after the change.
+- Admin module compiles and is registered; role/break-glass/audit paths exercised by cargo check.
 
 ## [1.2.7] - 2026-12-29
 

@@ -155,3 +155,12 @@ missing scope → `403`. The web map (`map.web`) has no auth: only `GET`/`HEAD` 
 - /map backfill disk [radius] [--force] - safe disk backfill via read_saved_chunk (no chunk loading).
 - /map backfill status|pause|resume|cancel - control and inspect progress.
 - [map.backfill]: batch_size, min_tps_threshold, pause_if_players_online.
+
+## Admin module (v1.3.0)
+
+| Command | Permission | Notes |
+| --- | --- | --- |
+| /admin audit [limit] | overload.admin.admin | Recent admin audit entries |
+| /admin breakglass on|off | owner only | Explicit bypass with TTL |
+| /admin role <player> | overload.admin.mod | Role check |
+
