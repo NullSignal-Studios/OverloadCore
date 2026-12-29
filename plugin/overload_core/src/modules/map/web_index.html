@@ -231,16 +231,20 @@
       ctx.stroke();
     }
 
-    // Rendered 16x16 tiles (cached by version).
+    // Rendered 16x16 tiles (cached by version) — spatial lookup, only visible.
     ctx.imageSmoothingEnabled = false;
     const prefix = state.dim + ':';
-    for (const [key, tile] of state.tiles) {
-      if (!key.startsWith(prefix)) continue;
-      if (tile.cx < minCx - 1 || tile.cx > maxCx + 1 || tile.cz < minCz - 1 || tile.cz > maxCz + 1) continue;
-      const pos = worldToScreen(tile.cx * 16, tile.cz * 16);
-      const ts = 16 * s;
-      if (pos[0] + ts < 0 || pos[1] + ts < 0 || pos[0] > w || pos[1] > h) continue;
-      ctx.drawImage(tile.canvas, pos[0], pos[1], ts, ts);
+    const buf = 1;
+    for (let cx = minCx - buf; cx <= maxCx + buf; cx++) {
+      for (let cz = minCz - buf; cz <= maxCz + buf; cz++) {
+        const key = prefix + cx + ',' + cz;
+        const tile = state.tiles.get(key);
+        if (!tile) continue;
+        const pos = worldToScreen(tile.cx * 16, tile.cz * 16);
+        const ts = 16 * s;
+        if (pos[0] + ts < 0 || pos[1] + ts < 0 || pos[0] > w || pos[1] > h) continue;
+        ctx.drawImage(tile.canvas, pos[0], pos[1], ts, ts);
+      }
     }
 
     // Region overlays (clans / nations / claims).

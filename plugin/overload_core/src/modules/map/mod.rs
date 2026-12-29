@@ -50,13 +50,13 @@ pub fn hillshade_factor(_height: i32, north: i32, south: i32, west: i32, east: i
     let slope = (dx * dx + dz * dz).sqrt();
     let aspect = dx + dz;
     let factor = if aspect > 0.5 {
-        1.0 + (slope / 32.0).min(0.18)
+        1.0 + (slope / 40.0).min(0.12)
     } else if aspect < -0.5 {
-        1.0 - (slope / 32.0).min(0.22)
+        1.0 - (slope / 40.0).min(0.15)
     } else {
-        1.0 - (slope / 64.0).min(0.08)
+        1.0 - (slope / 80.0).min(0.05)
     };
-    factor.clamp(0.72, 1.22)
+    factor.clamp(0.80, 1.15)
 }
 
 /// Compute water depth brightness factor. Shallow = lighter, deep = darker.
@@ -65,7 +65,7 @@ pub fn water_depth_factor(depth: i32) -> f32 {
     if depth <= 0 {
         return 1.0;
     }
-    (1.0 - (depth as f32 / 16.0).min(1.0) * 0.35).max(0.65)
+    (1.0 - (depth as f32 / 16.0).min(1.0) * 0.25).max(0.75)
 }
 
 #[derive(Clone, Debug)]
@@ -379,15 +379,15 @@ fn render_chunk(
                     .and_then(|s| host.block_state_string(s))
                     .unwrap_or_default();
                 let brightness = if name.contains("leaves") || name.contains("foliage") {
-                    0.92f32
+                    0.96f32
                 } else if name.contains("grass") {
-                    0.95f32
-                } else if name.contains("sand") {
-                    1.05f32
-                } else if name.contains("stone") || name.contains("rock") {
                     0.97f32
-                } else if name.contains("snow") {
+                } else if name.contains("sand") {
                     1.03f32
+                } else if name.contains("stone") || name.contains("rock") {
+                    0.98f32
+                } else if name.contains("snow") {
+                    1.02f32
                 } else {
                     1.0f32
                 };
@@ -1407,7 +1407,7 @@ mod tests {
     #[test]
     fn water_depth_factor_deep() {
         let f = water_depth_factor(16);
-        assert!(f <= 0.65, "deep should be dark, got {}", f);
+        assert!(f <= 0.76, "deep should be dark, got {}", f);
         let f2 = water_depth_factor(32);
         assert_eq!(f, f2, "should clamp at 16");
     }
