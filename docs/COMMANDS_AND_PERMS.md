@@ -164,3 +164,11 @@ missing scope → `403`. The web map (`map.web`) has no auth: only `GET`/`HEAD` 
 | /admin breakglass on|off | owner only | Explicit bypass with TTL |
 | /admin role <player> | overload.admin.mod | Role check |
 
+
+## Resourcepack module (v1.3.0)
+
+| Command | Permission | Notes |
+| --- | --- | --- |
+| /rp status | overload.admin.mod | Version, SHA-1, URL, status |
+| /rp reload | overload.admin.admin | Recompute SHA-1, audit |
+

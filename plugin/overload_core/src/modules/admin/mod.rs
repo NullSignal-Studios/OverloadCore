@@ -89,6 +89,16 @@ pub fn is_owner(api: &OverloadAPI, source: &CommandSource, config: &crate::core:
     }
 }
 
+pub fn has_role_current(api: &OverloadAPI, source: &CommandSource, role: &str) -> bool {
+    let cfg = state().config.clone();
+    has_role(api, source, &cfg, role)
+}
+
+pub fn is_break_glass_current(api: &OverloadAPI, source: &CommandSource) -> bool {
+    let cfg = state().config.clone();
+    is_break_glass(api, source, &cfg)
+}
+
 pub fn has_role(
     api: &OverloadAPI,
     source: &CommandSource,

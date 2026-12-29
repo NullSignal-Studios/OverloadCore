@@ -24,6 +24,7 @@ pub struct OverloadConfig {
     pub antigrief: AntiGriefConfig,
     pub perms: PermsConfig,
     pub admin: AdminConfig,
+    pub resourcepack: ResourcepackConfig,
     pub essentials: EssentialsConfig,
     pub protect: ProtectConfig,
     pub display: DisplayConfig,
@@ -49,6 +50,7 @@ impl Default for OverloadConfig {
             antigrief: AntiGriefConfig::default(),
             perms: PermsConfig::default(),
             admin: AdminConfig::default(),
+            resourcepack: ResourcepackConfig::default(),
             essentials: EssentialsConfig::default(),
             protect: ProtectConfig::default(),
             display: DisplayConfig::default(),
@@ -614,6 +616,34 @@ impl Default for AdminConfig {
             audit_destination: "sqlite".into(),
             audit_file: "admin_audit.log".into(),
             mask_secrets: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResourcepackConfig {
+    pub enabled: bool,
+    pub url: String,
+    /// Optional local path used to compute SHA-1.
+    pub local_path: String,
+    pub version: String,
+    pub required: bool,
+    pub fallback_message: String,
+    /// Optional SHA-1 override (hex, 40 chars).
+    pub sha1: String,
+}
+
+impl Default for ResourcepackConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            local_path: String::new(),
+            version: "1.0.0".into(),
+            required: false,
+            fallback_message: "Resource pack failed to load; continuing without it.".into(),
+            sha1: String::new(),
         }
     }
 }

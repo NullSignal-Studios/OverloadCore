@@ -99,6 +99,20 @@ Passwords are stored as Argon2id hashes in `auth_users`; hashes never leave the 
 
 Commands: `/admin audit [limit]`, `/admin breakglass on|off`, `/admin role <player>`.
 
+### `[resourcepack]` — resource pack metadata (v1.3.0)
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch |
+| `url` | `""` | Pack download URL |
+| `local_path` | `""` | Optional path for SHA-1 computation |
+| `version` | `"1.0.0"` | Pack version/identifier |
+| `required` | `false` | If true, client must accept |
+| `fallback_message` | `"Resource pack failed to load; continuing without it."` | Shown on failure |
+| `sha1` | `""` | Optional SHA-1 override (hex, 40 chars) |
+
+Commands: `/rp status`, `/rp reload`.
+
 ### `[essentials]` — spawn, homes, warps, tpa, msg
 
 | Key | Default | Notes |

@@ -18,6 +18,9 @@ Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 - `ai_api` (v1.3.1): explicit scopes `read:status`, `read:map`, `admin:moderate`,
   `admin:override` (legacy `read`/`actions` mapped for compatibility). `admin:override` is
   never implicit.
+- `resourcepack` module: config `[resourcepack]`, SHA-1 validation/normalization and
+  computation from `local_path`, versioning, safe fallback, admin commands `/rp status`,
+  `/rp reload` with audit.
 - `ai_api` token fields: `revoked`, `rate_limit_per_minute`. Runtime revoke/rotate endpoints
   `POST /api/v1/tokens/<name>/revoke` and `/rotate`.
 - Per-token rate limiting with 429 responses; audit records include `source=ai_api` and

@@ -17,6 +17,7 @@ pub mod menus;
 pub mod perms;
 pub mod pregen;
 pub mod protect;
+pub mod resourcepack;
 pub mod shop;
 pub mod updates;
 use mod_api::ServerHost;
