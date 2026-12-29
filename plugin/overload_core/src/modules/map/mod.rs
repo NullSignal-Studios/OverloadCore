@@ -402,7 +402,7 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 7;
+pub const RENDER_VERSION: i64 = 8;
 /// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z5=32x32 chunks,
 /// i.e. 512x512 blocks per tile at z5).
 pub const MAX_LOD_LEVEL: i32 = 5;
@@ -1114,8 +1114,8 @@ fn render_chunk(
             let top_y = i32::from(heightmap[idx]) - 1;
             let wx = base_x + x;
             let wz = base_z + z;
-            let mut chosen: Option<(i32, u8)> = None;
-            let mut fallback: Option<(i32, u8)> = None;
+            let mut chosen: Option<(i32, u8, Option<[u8; 4]>)> = None;
+            let mut fallback: Option<(i32, u8, Option<[u8; 4]>)> = None;
             let lowest = top_y - 24;
             for y in (lowest..=top_y).rev() {
                 let Some(block_state) = level.block_state(host, [wx, y, wz]) else {
@@ -1124,26 +1124,51 @@ fn render_chunk(
                 if block_states.is_air(block_state).unwrap_or(false) {
                     continue;
                 }
-                let Some(color_id) = block_states.map_color(block_state) else {
-                    continue;
+                let name = level
+                    .block_state(host, [wx, y, wz])
+                    .and_then(|s| host.block_state_string(s))
+                    .unwrap_or_default();
+                let color_id = block_states.map_color(block_state).unwrap_or(0);
+                // Transparent surface blocks (ice / frosted ice / water) must be treated
+                // as the visible top of the column instead of being skipped, otherwise the
+                // renderer falls through to the river/lake bed below them.
+                let is_surface =
+                    name.contains("ice") || name.contains("water") || name.contains("frosted_ice");
+                // Unknown block ids (no map color) get a safe neutral fallback instead of
+                // being skipped all the way down to the stone/bedrock floor.
+                let unknown = color_id == 0;
+                let override_rgba = if unknown {
+                    Some([128u8, 128, 128, 255])
+                } else {
+                    None
                 };
+                if is_surface || unknown {
+                    if chosen.is_none() {
+                        chosen = Some((y, color_id, override_rgba));
+                    }
+                    break;
+                }
                 if color_id == 0 {
                     continue;
                 }
                 if block_states.is_solid_render(block_state).unwrap_or(false) {
-                    chosen = Some((y, color_id));
+                    chosen = Some((y, color_id, None));
                     break;
                 }
                 if fallback.is_none() {
-                    fallback = Some((y, color_id));
+                    fallback = Some((y, color_id, None));
                 }
             }
-            if let Some((y, color_id)) = chosen.or(fallback) {
+            if let Some((y, color_id, override_rgba)) = chosen.or(fallback) {
                 heights[idx] = y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-                let packed = (color_id.min(63) << 2) | 2;
-                let mut rgba = block_states
-                    .map_color_rgba(packed)
-                    .unwrap_or([0, 0, 0, 0]);
+                let mut rgba = if let Some(rgba) = override_rgba {
+                    rgba
+                } else {
+                    let packed = (color_id.min(63) << 2) | 2;
+                    block_states
+                        .map_color_rgba(packed)
+                        .unwrap_or([0, 0, 0, 0])
+                };
                 // Calm natural palette per block type (grass/leaves/sand/stone/snow/ice).
                 let name = level.block_state(host, [wx, y, wz])
                     .and_then(|s| host.block_state_string(s))

@@ -3,6 +3,22 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.3.0] - Unreleased
+
+Ice/water surface fix: rivers and lakes no longer show the bed through ice.
+
+### Changed
+
+- `render_chunk()` column scan now treats `ice`, `frosted_ice` and `water` blocks as the visible
+  surface and stops scanning instead of falling through to the (solid) river/lake bed below them.
+- Unknown block ids (no map color) now receive a neutral grey fallback (`[128, 128, 128, 255]`)
+  at their own height instead of being skipped down to the stone/bedrock floor.
+- `RENDER_VERSION` bumped to 8 so stale tiles (with river beds) are re-rendered by backfill.
+
+### Tests
+
+- `cargo check`, `cargo test --lib` (50 passed), `cargo horizon-mod build` all green after the change.
+
 ## [1.2.7] - 2026-12-29
 
 Underwater structure muting: deep water strongly darkens submerged blocks, neon cap for bright blocks.
