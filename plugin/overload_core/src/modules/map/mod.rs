@@ -652,7 +652,7 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("map backfill"));
     event.commands.push(Command::new("map backfill disk [radius:integer]"));
     event.commands.push(Command::new("map backfill forceload [radius:integer]"));
-    event.commands.push(Command::new("map backfill forceload [radius:integer] force"));
+    event.commands.push(Command::new("map backfill forceload force [radius:integer]"));
     event.commands.push(Command::new("map backfill status"));
     event.commands.push(Command::new("map backfill pause"));
     event.commands.push(Command::new("map backfill resume"));
@@ -981,6 +981,12 @@ fn cmd_backfill(
         return vec![map_disabled()];
     }
     let sub = invocation.literals.get(2).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    // Handle "force" as subcommand: /map backfill forceload force [radius]
+    let (sub, force_override) = if sub == "force" {
+        ("forceload".to_owned(), true)
+    } else {
+        (sub, false)
+    };
     match sub.as_str() {
         "loaded" | "" => {
             if !has_perm(api, source, PERM_MAP_ADMIN) {
@@ -1035,7 +1041,7 @@ fn cmd_backfill(
             vec![plain("backfill cancelled")]
         }
         "disk" | "forceload" => {
-            let force_load = sub == "forceload" || invocation.literals.iter().any(|l| l == "forceload" || l == "--force-load");
+            let force_load = sub == "forceload" || force_override || invocation.literals.iter().any(|l| l == "forceload" || l == "--force-load");
             let cfg_fl_enabled = state().config.backfill.force_load_enabled;
             let force_load = force_load && cfg_fl_enabled;
             let radius = invocation.arguments.iter().find(|a| a.name == "radius")
@@ -1047,7 +1053,7 @@ fn cmd_backfill(
                     return vec![red(format!("radius {} exceeds force_load_max_radius {}", radius, cap))];
                 }
             }
-            let force = invocation.literals.iter().any(|l| l == "force" || l == "--force");
+            let force = force_override || invocation.literals.iter().any(|l| l == "force" || l == "--force");
             let mut positions = Vec::new();
             for cx in -radius..=radius {
                 for cz in -radius..=radius {
