@@ -241,6 +241,166 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
     out
 }
 
+/// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
+/// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
+pub const RENDER_VERSION: i64 = 2;
+/// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z3=8x8 chunks).
+pub const MAX_LOD_LEVEL: i32 = 3;
+
+/// Compresses a 16x16 RGBA tile (1024 bytes) into a compact container:
+/// first byte mode `0` = raw 1024 bytes, mode `1` = pixel RLE runs (`[count u8][rgba 4]`).
+pub fn compress_tile_rgba(rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1025);
+    if rgba.len() != 1024 {
+        out.push(0);
+        out.extend_from_slice(rgba);
+        return out;
+    }
+    let mut rle = Vec::with_capacity(1024);
+    let mut i = 0usize;
+    while i < 256 {
+        let base = i * 4;
+        let mut run = 1usize;
+        while i + run < 256
+            && run < 255
+            && rgba[base..base + 4] == rgba[(i + run) * 4..(i + run) * 4 + 4]
+        {
+            run += 1;
+        }
+        rle.push(run as u8);
+        rle.extend_from_slice(&rgba[base..base + 4]);
+        i += run;
+    }
+    if rle.len() < rgba.len() {
+        out.push(1);
+        out.extend_from_slice(&rle);
+    } else {
+        out.push(0);
+        out.extend_from_slice(rgba);
+    }
+    out
+}
+
+/// Decompresses a container produced by `compress_tile_rgba` back into 1024 RGBA bytes.
+pub fn decompress_tile_rgba(data: &[u8]) -> Option<Vec<u8>> {
+    let (mode, body) = data.split_first()?;
+    match *mode {
+        0 => {
+            if body.len() < 1024 {
+                None
+            } else {
+                Some(body[..1024].to_vec())
+            }
+        }
+        1 => {
+            let mut out = Vec::with_capacity(1024);
+            let mut i = 0usize;
+            while i + 5 <= body.len() && out.len() < 1024 {
+                let count = body[i] as usize;
+                if count == 0 {
+                    return None;
+                }
+                let px = &body[i + 1..i + 5];
+                for _ in 0..count {
+                    if out.len() + 4 > 1024 {
+                        break;
+                    }
+                    out.extend_from_slice(px);
+                }
+                i += 5;
+            }
+            if out.len() == 1024 {
+                Some(out)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Builds a 16x16 LOD tile from four children (order: top-left, top-right, bottom-left,
+/// bottom-right; each 1024 RGBA). Returns `None` when all children are absent.
+pub fn build_lod_tile(children: [Option<Vec<u8>>; 4]) -> Option<Vec<u8>> {
+    if children.iter().all(|child| child.is_none()) {
+        return None;
+    }
+    let mut out = vec![0u8; 1024];
+    for py in 0..16usize {
+        for px in 0..16usize {
+            let ci = (if px >= 8 { 1 } else { 0 }) + (if py >= 8 { 2 } else { 0 });
+            let Some(child) = children[ci].as_ref() else {
+                continue;
+            };
+            if child.len() < 1024 {
+                continue;
+            }
+            let sx = (px % 8) * 2;
+            let sy = (py % 8) * 2;
+            let mut sum_r = 0u32;
+            let mut sum_g = 0u32;
+            let mut sum_b = 0u32;
+            let mut sum_a = 0u32;
+            for dy in 0..2usize {
+                for dx in 0..2usize {
+                    let o = ((sx + dx) + (sy + dy) * 16) * 4;
+                    let a = u32::from(child[o + 3]);
+                    sum_r += u32::from(child[o]) * a;
+                    sum_g += u32::from(child[o + 1]) * a;
+                    sum_b += u32::from(child[o + 2]) * a;
+                    sum_a += a;
+                }
+            }
+            let o = (px + py * 16) * 4;
+            if sum_a > 0 {
+                out[o] = (sum_r / sum_a) as u8;
+                out[o + 1] = (sum_g / sum_a) as u8;
+                out[o + 2] = (sum_b / sum_a) as u8;
+                out[o + 3] = (sum_a / 4) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Deterministic ETag for a LOD base window or LOD batch: based on `(dim, z, x, y, version,
+/// updated_at)` of the tiles present, so unchanged windows return 304 while background
+/// backfill rewrites tiles elsewhere.
+pub(crate) fn lod_window_etag_entries(dim: &str, z: i32, entries: &[(i32, i32, i64, i64)]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut feed = |bytes: &[u8]| {
+        hash ^= fnv1a64(bytes);
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    feed(dim.as_bytes());
+    feed(&z.to_le_bytes());
+    feed(&(entries.len() as u64).to_le_bytes());
+    for &(x, y, version, updated_at) in entries {
+        feed(&x.to_le_bytes());
+        feed(&y.to_le_bytes());
+        feed(&version.to_le_bytes());
+        feed(&updated_at.to_le_bytes());
+    }
+    format!("{hash:016x}")
+}
+
+/// Encodes a batch of LOD tiles (z>=1 compressed containers or z=0 raw colors) as binary:
+/// magic `OVW2`, u8 z, u32 count, then per tile: i32 x, i32 y, i64 version, u32 data_len, data.
+pub(crate) fn encode_lod_batch(z: i32, tiles: &[(i32, i32, i64, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + tiles.len() * 1056);
+    out.extend_from_slice(b"OVW2");
+    out.push(z as u8);
+    out.extend_from_slice(&(tiles.len() as u32).to_le_bytes());
+    for (x, y, version, data) in tiles {
+        out.extend_from_slice(&x.to_le_bytes());
+        out.extend_from_slice(&y.to_le_bytes());
+        out.extend_from_slice(&version.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 struct MapPlayerSnapshot {
     uuid: u128,
@@ -286,6 +446,9 @@ struct MapState {
     known_warp_ids: HashSet<String>,
     dimensions: Vec<String>,
     backfill: Option<BackfillTask>,
+    /// Dirty LOD pyramid tiles: (dim, z, x, y), processed incrementally in `on_tick`.
+    lod_dirty: VecDeque<(String, i32, i32, i32)>,
+    lod_dirty_set: HashSet<(String, i32, i32, i32)>,
 }
 
 impl Default for MapState {
@@ -302,6 +465,8 @@ impl Default for MapState {
             known_warp_ids: HashSet::new(),
             dimensions: Vec::new(),
             backfill: None,
+            lod_dirty: VecDeque::new(),
+            lod_dirty_set: HashSet::new(),
         }
     }
 }
@@ -370,6 +535,156 @@ fn mark_dirty(dim: &str, cx: i32, cz: i32) {
 /// Public hook for other modules (e.g. `pregen`) to enqueue a freshly generated chunk.
 pub fn notify_chunk(dim: &str, cx: i32, cz: i32, priority: bool) {
     mark_dirty_with_priority(dim, cx, cz, priority);
+}
+
+// --- LOD pyramid dirty queue ---------------------------------------------------------------
+
+fn mark_lod_dirty(dim: &str, z: i32, x: i32, y: i32) {
+    if !(1..=MAX_LOD_LEVEL).contains(&z) {
+        return;
+    }
+    let mut st = state();
+    if !st.tables_ready {
+        return;
+    }
+    let key = (dim.to_owned(), z, x, y);
+    if st.lod_dirty_set.insert(key.clone()) {
+        st.lod_dirty.push_back(key);
+    }
+}
+
+/// Marks the level-1 parent of a freshly rendered base chunk dirty (and chains upward as
+/// parents are rebuilt).
+fn mark_base_lod_dirty(dim: &str, cx: i32, cz: i32) {
+    if dim.is_empty() {
+        return;
+    }
+    mark_lod_dirty(dim, 1, cx.div_euclid(2), cz.div_euclid(2));
+}
+
+/// Seeds the LOD dirty queue from all existing base tiles (call on enable).
+fn seed_lod_dirty(api: &OverloadAPI) -> usize {
+    let Ok(db) = api.storage() else {
+        return 0;
+    };
+    let parents = db.map_base_parents(1).unwrap_or_default();
+    let mut st = state();
+    let mut added = 0usize;
+    for (dim, x, y) in parents {
+        let key = (dim, 1, x, y);
+        if st.lod_dirty_set.insert(key.clone()) {
+            st.lod_dirty.push_back(key);
+            added += 1;
+        }
+    }
+    added
+}
+
+/// Incrementally rebuilds LOD pyramid tiles from their children (budget per tick).
+fn process_lod(host: &mut dyn ServerHost, api: &OverloadAPI) {
+    const LOD_BUDGET: usize = 24;
+    let mut jobs = Vec::new();
+    {
+        let mut st = state();
+        for _ in 0..LOD_BUDGET {
+            let Some(key) = st.lod_dirty.pop_front() else {
+                break;
+            };
+            st.lod_dirty_set.remove(&key);
+            jobs.push(key);
+        }
+    }
+    if jobs.is_empty() {
+        return;
+    }
+    let Ok(db) = api.storage() else {
+        return;
+    };
+    for (dim, z, x, y) in jobs {
+        let child = |dx: i32, dy: i32| -> Option<Vec<u8>> {
+            let cxx = x * 2 + dx;
+            let cyy = y * 2 + dy;
+            if z <= 1 {
+                db.map_tile(&dim, cxx, cyy)
+                    .ok()
+                    .flatten()
+                    .map(|row| row.colors)
+            } else {
+                db.map_lod_tile(&dim, z - 1, cxx, cyy)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| decompress_tile_rgba(&row.colors))
+            }
+        };
+        let children = [child(0, 0), child(1, 0), child(0, 1), child(1, 1)];
+        if let Some(colors) = build_lod_tile(children) {
+            let compressed = compress_tile_rgba(&colors);
+            match db.map_lod_upsert_tile(&dim, z, x, y, &compressed, RENDER_VERSION) {
+                Ok(_) => {
+                    if z < MAX_LOD_LEVEL {
+                        mark_lod_dirty(
+                            &dim,
+                            z + 1,
+                            x.div_euclid(2),
+                            y.div_euclid(2),
+                        );
+                    }
+                }
+                Err(error) => api.logger().warn(
+                    host,
+                    format!("map: LOD upsert {dim} z{z} ({x},{y}): {error}"),
+                ),
+            }
+        }
+    }
+}
+
+/// Builds a missing (or stale) LOD tile from its children on demand (used by web requests so
+/// the first low-zoom view is populated without waiting for the full background pyramid).
+fn ensure_lod_tile(
+    db: &crate::api::storage::Database,
+    dim: &str,
+    z: i32,
+    x: i32,
+    y: i32,
+) -> Option<()> {
+    if !(1..=MAX_LOD_LEVEL).contains(&z) {
+        return None;
+    }
+    if let Ok(Some(row)) = db.map_lod_tile(dim, z, x, y) {
+        if row.render_version >= RENDER_VERSION {
+            return Some(());
+        }
+    }
+    let coords = [(0, 0), (1, 0), (0, 1), (1, 1)];
+    let mut children: [Option<Vec<u8>>; 4] = [None, None, None, None];
+    if z == 1 {
+        for (i, (dx, dy)) in coords.iter().enumerate() {
+            children[i] = db
+                .map_tile(dim, x * 2 + dx, y * 2 + dy)
+                .ok()
+                .flatten()
+                .map(|row| row.colors);
+        }
+    } else {
+        for (i, (dx, dy)) in coords.iter().enumerate() {
+            let cxx = x * 2 + dx;
+            let cyy = y * 2 + dy;
+            if ensure_lod_tile(db, dim, z - 1, cxx, cyy).is_none() {
+                continue;
+            }
+            children[i] = db
+                .map_lod_tile(dim, z - 1, cxx, cyy)
+                .ok()
+                .flatten()
+                .and_then(|row| decompress_tile_rgba(&row.colors));
+        }
+    }
+    let colors = build_lod_tile(children)?;
+    let compressed = compress_tile_rgba(&colors);
+    db.map_lod_upsert_tile(dim, z, x, y, &compressed, RENDER_VERSION)
+        .ok()
+        .map(|_| ())
 }
 
 /// Marks the chunk containing a block changed by any cause (existing `block_changed_by` hook).
@@ -655,11 +970,12 @@ fn render_pass(host: &mut dyn ServerHost, api: &OverloadAPI) {
         let Some((colors, heights)) = render_chunk(host, api, &dim, cx, cz) else {
             continue;
         };
-        if let Err(error) = db.map_upsert_tile(&dim, cx, cz, &colors, &heights) {
-            api.logger().warn(
+        match db.map_upsert_tile(&dim, cx, cz, &colors, &heights, RENDER_VERSION) {
+            Ok(_) => mark_base_lod_dirty(&dim, cx, cz),
+            Err(error) => api.logger().warn(
                 host,
                 format!("map: не удалось сохранить тайл {dim} ({cx}, {cz}): {error}"),
-            );
+            ),
         }
     }
 }
@@ -723,8 +1039,11 @@ impl OverloadModule for MapModule {
             state.hidden_players = hidden;
             state.known_warp_ids.clear();
             state.dimensions.clear();
+            state.lod_dirty.clear();
+            state.lod_dirty_set.clear();
             state.next_render = Instant::now() + render_interval(cfg);
         }
+        let _ = seed_lod_dirty(api);
         sync_essential_overlays(api);
         if cfg.web.enabled {
             if let Err(error) = web::start(&cfg.web) {
@@ -746,6 +1065,8 @@ impl OverloadModule for MapModule {
             state.known_chunks.clear();
             state.players.clear();
             state.dimensions.clear();
+            state.lod_dirty.clear();
+            state.lod_dirty_set.clear();
         }
         remove_auto_overlays(api);
     }
@@ -811,6 +1132,7 @@ impl OverloadModule for MapModule {
         }
         let _ = hidden;
         process_backfill(host, api);
+        process_lod(host, api);
         let due = {
             let mut state = state();
             let now = Instant::now();
@@ -843,6 +1165,7 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("map backfill pause"));
     event.commands.push(Command::new("map backfill resume"));
     event.commands.push(Command::new("map backfill cancel"));
+    event.commands.push(Command::new("map lod rebuild"));
 }
 
 fn player_uuid(source: &CommandSource) -> Option<u128> {
@@ -903,8 +1226,9 @@ pub fn run_mod_command(
         Some("show") => cmd_set_hidden(host, api, event.source, false),
         Some("render") => cmd_render(host, api, event.source),
         Some("backfill") | Some("fullrender") => cmd_backfill(host, api, event.source, event.command),
+        Some("lod") => cmd_lod(api, event.source, event.command),
         Some(_) => vec![plain(
-            "Usage: /map, /map layers, /map hide, /map show, /map render, /map backfill",
+            "Usage: /map, /map layers, /map hide, /map show, /map render, /map backfill, /map lod rebuild",
         )],
     };
     for line in lines {
@@ -1266,6 +1590,46 @@ fn cmd_backfill(
     }
 }
 
+fn cmd_lod(api: &OverloadAPI, source: &CommandSource, invocation: &CommandInvocation) -> Vec<Text> {
+    if !has_perm(api, source, PERM_MAP_ADMIN) {
+        return vec![red(format!(
+            "Недостаточно прав: нужно право {PERM_MAP_ADMIN}."
+        ))];
+    }
+    if !is_enabled() {
+        return vec![map_disabled()];
+    }
+    let sub = invocation
+        .literals
+        .get(2)
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if sub != "rebuild" {
+        return vec![plain("Usage: /map lod rebuild")];
+    }
+    let Ok(db) = api.storage() else {
+        return vec![red("Хранилище недоступно.")];
+    };
+    let parents = db.map_base_parents(1).unwrap_or_default();
+    {
+        let mut st = state();
+        st.lod_dirty.clear();
+        st.lod_dirty_set.clear();
+    }
+    let mut st = state();
+    let mut added = 0usize;
+    for (dim, x, y) in parents {
+        let key = (dim, 1, x, y);
+        if st.lod_dirty_set.insert(key.clone()) {
+            st.lod_dirty.push_back(key);
+            added += 1;
+        }
+    }
+    vec![green(format!(
+        "LOD rebuild queued: {added} z1 tiles (z1..z{MAX_LOD_LEVEL})"
+    ))]
+}
+
 fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
     let mut st = state();
     let Some(mut task) = st.backfill.clone() else { return; };
@@ -1292,6 +1656,8 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
     let db = match api.storage() { Ok(d) => d, Err(_) => { st.backfill = Some(task); return; } };
     let batch = if task.force_load { cfg.backfill.force_load_batch_size.max(1) } else { cfg.backfill.batch_size.max(1) };
     let mut started = 0usize;
+    // LOD invalidations are applied after releasing the state lock (mark_lod_dirty locks it).
+    let mut lod_updates: Vec<(String, i32, i32)> = Vec::new();
     // process force-load pending (chunks triggered last tick)
     let mut still_pending = Vec::new();
     for (cx, cz, waited) in task.pending_force.drain(..) {
@@ -1303,9 +1669,14 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
                 let _ = chunk.set_forced(host, false);
             }
             if let Some((colors, heights)) = render_chunk(host, api, &task.dim, cx, cz) {
-                let _ = db.map_upsert_tile(&task.dim, cx, cz, &colors, &heights);
-                task.loaded += 1;
-                task.rendered += 1;
+                match db.map_upsert_tile(&task.dim, cx, cz, &colors, &heights, RENDER_VERSION) {
+                    Ok(_) => {
+                        lod_updates.push((task.dim.clone(), cx, cz));
+                        task.loaded += 1;
+                        task.rendered += 1;
+                    }
+                    Err(_) => task.errors += 1,
+                }
             } else {
                 task.errors += 1;
             }
@@ -1361,10 +1732,12 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
         let (cx, cz) = task.positions[task.cursor];
         task.cursor += 1;
         if !task.force {
-            if let Ok(Some(_)) = db.map_tile(&task.dim, cx, cz) {
-                task.scanned += 1;
-                task.skipped += 1;
-                continue;
+            if let Ok(Some(existing)) = db.map_tile(&task.dim, cx, cz) {
+                if existing.render_version >= RENDER_VERSION {
+                    task.scanned += 1;
+                    task.skipped += 1;
+                    continue;
+                }
             }
         }
         if task.force_load {
@@ -1389,6 +1762,10 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
         task.done = true;
     }
     st.backfill = Some(task);
+    drop(st);
+    for (dim, cx, cz) in lod_updates {
+        mark_base_lod_dirty(&dim, cx, cz);
+    }
 }
 
 // --- ai_api / web read helpers -------------------------------------------------------------
@@ -1688,6 +2065,7 @@ mod tests {
             cz,
             version,
             updated_at: 100,
+            render_version: RENDER_VERSION,
             colors: vec![7u8; 1024],
             heights: vec![0i16; 256],
         }
@@ -1722,6 +2100,60 @@ mod tests {
             9
         );
         assert_eq!(&bytes[24..32], &[7u8; 8]);
+    }
+
+    #[test]
+    fn tile_compression_roundtrips_raw_and_rle() {
+        // Flat tile compresses well via RLE and roundtrips.
+        let mut flat = vec![0u8; 1024];
+        for px in flat.chunks_exact_mut(4) {
+            px.copy_from_slice(&[10, 20, 30, 255]);
+        }
+        let compressed = compress_tile_rgba(&flat);
+        assert_eq!(compressed[0], 1, "flat tile should use RLE");
+        assert!(compressed.len() < 64, "flat tile should be compact, got {}", compressed.len());
+        assert_eq!(decompress_tile_rgba(&compressed).unwrap(), flat);
+        // Noisy tile falls back to raw mode.
+        let noisy: Vec<u8> = (0..1024).map(|i| (i * 7 % 251) as u8).collect();
+        let compressed_noisy = compress_tile_rgba(&noisy);
+        assert_eq!(compressed_noisy[0], 0);
+        assert_eq!(decompress_tile_rgba(&compressed_noisy).unwrap(), noisy);
+    }
+
+    #[test]
+    fn build_lod_tile_combines_four_children_with_alpha_weighting() {
+        let mut red = vec![0u8; 1024];
+        let mut blue = vec![0u8; 1024];
+        for px in red.chunks_exact_mut(4) {
+            px.copy_from_slice(&[200, 0, 0, 255]);
+        }
+        for px in blue.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0, 0, 200, 255]);
+        }
+        // Only top-left (red) and bottom-right (blue) children exist.
+        let out = build_lod_tile([Some(red), None, None, Some(blue)]).unwrap();
+        // Top-left quadrant pixel (1,1) -> red.
+        let o = (1 + 1 * 16) * 4;
+        assert_eq!(&out[o..o + 4], &[200, 0, 0, 255]);
+        // Bottom-right quadrant pixel (10,10) -> blue.
+        let o2 = (10 + 10 * 16) * 4;
+        assert_eq!(&out[o2..o2 + 4], &[0, 0, 200, 255]);
+        // Top-right quadrant pixel (10,1) -> transparent (child missing).
+        let o3 = (10 + 1 * 16) * 4;
+        assert_eq!(&out[o3..o3 + 4], &[0, 0, 0, 0]);
+        // All children missing -> None.
+        assert!(build_lod_tile([None, None, None, None]).is_none());
+    }
+
+    #[test]
+    fn lod_window_etag_changes_with_level_and_tile_versions() {
+        let e1 = lod_window_etag_entries("minecraft:overworld", 2, &[(1, 2, 3, 100)]);
+        let e2 = lod_window_etag_entries("minecraft:overworld", 2, &[(1, 2, 3, 100)]);
+        let e3 = lod_window_etag_entries("minecraft:overworld", 2, &[(1, 2, 4, 100)]);
+        let e4 = lod_window_etag_entries("minecraft:overworld", 3, &[(1, 2, 3, 100)]);
+        assert_eq!(e1, e2);
+        assert_ne!(e1, e3);
+        assert_ne!(e1, e4);
     }
 
     #[test]
@@ -1821,9 +2253,11 @@ pub(crate) fn web_meta_json(api: &OverloadAPI) -> Value {
         (state.config.enabled, state.config.web.refresh_seconds.clamp(1, 300))
     };
     let revision = if enabled {
-        api.storage()
-            .ok()
-            .and_then(|db| db.map_tiles_revision().ok())
+        api.storage().ok().and_then(|db| {
+            let (count, version_sum) = db.map_tiles_revision().ok()?;
+            let (lod_count, lod_sum) = db.map_lod_revision().unwrap_or((0, 0));
+            Some((count + lod_count, version_sum + lod_sum))
+        })
     } else {
         None
     };
@@ -1933,4 +2367,125 @@ pub(crate) fn web_tiles_binary(
     let rows = load_tiles_window(api, dim, min_cx, max_cx, min_cz, max_cz)?;
     let etag = tiles_window_etag(dim, &rows);
     Ok((encode_tiles_binary(&rows), etag))
+}
+
+/// `GET /api/v2/tiles?format=bin` batch of tiles at pyramid level `z` (0 = base chunks,
+/// 1..3 = LOD). Returns binary `OVW2` payload and a window-specific ETag.
+pub(crate) fn web_lod_tiles_binary(
+    api: &OverloadAPI,
+    dim: &str,
+    z: i32,
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+) -> Result<(Vec<u8>, String), String> {
+    if !is_enabled() {
+        return Err("map is disabled".into());
+    }
+    let width = i64::from(max_x) - i64::from(min_x) + 1;
+    let height = i64::from(max_y) - i64::from(min_y) + 1;
+    if width <= 0 || height <= 0 {
+        return Err("invalid tile window".into());
+    }
+    if !(0..=MAX_LOD_LEVEL).contains(&z) {
+        return Err("invalid LOD level".into());
+    }
+    let limit = (width * height).clamp(1, 4096) as u32;
+    let db = api.storage().map_err(|error| error.to_string())?;
+    let mut entries = Vec::new();
+    let mut tiles = Vec::new();
+    if z == 0 {
+        let rows = db
+            .map_tiles_in_window(dim, min_x, max_x, min_y, max_y, limit)
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            entries.push((row.cx, row.cz, row.version, row.updated_at));
+            let mut data = Vec::with_capacity(1025);
+            data.push(0);
+            let mut colors = [0u8; 1024];
+            let len = row.colors.len().min(1024);
+            colors[..len].copy_from_slice(&row.colors[..len]);
+            data.extend_from_slice(&colors);
+            tiles.push((row.cx, row.cz, row.version, data));
+        }
+    } else {
+        let rows = db
+            .map_lod_tiles_in_window(dim, z, min_x, max_x, min_y, max_y, limit)
+            .map_err(|error| error.to_string())?;
+        let present: std::collections::HashSet<(i32, i32)> = rows.iter().map(|r| (r.x, r.y)).collect();
+        let mut on_demand = 0usize;
+        const ON_DEMAND_BUDGET: usize = 96;
+        for ty in min_y..=max_y {
+            for tx in min_x..=max_x {
+                if present.contains(&(tx, ty)) || on_demand >= ON_DEMAND_BUDGET {
+                    continue;
+                }
+                if let Ok(true) = db.map_has_base_in_tile(dim, z, tx, ty) {
+                    on_demand += 1;
+                    let _ = ensure_lod_tile(&db, dim, z, tx, ty);
+                }
+            }
+        }
+        let rows = if on_demand > 0 {
+            db.map_lod_tiles_in_window(dim, z, min_x, max_x, min_y, max_y, limit)
+                .map_err(|error| error.to_string())?
+        } else {
+            rows
+        };
+        for row in rows {
+            entries.push((row.x, row.y, row.version, row.updated_at));
+            tiles.push((row.x, row.y, row.version, row.colors));
+        }
+    }
+    let etag = lod_window_etag_entries(dim, z, &entries);
+    Ok((encode_lod_batch(z, &tiles), etag))
+}
+
+/// `GET /api/tile?dim=&z=&x=&y=` single tile binary payload + per-tile ETag.
+pub(crate) fn web_lod_tile_binary(
+    api: &OverloadAPI,
+    dim: &str,
+    z: i32,
+    x: i32,
+    y: i32,
+) -> Result<Option<(Vec<u8>, String)>, String> {
+    if !is_enabled() {
+        return Err("map is disabled".into());
+    }
+    if !(0..=MAX_LOD_LEVEL).contains(&z) {
+        return Err("invalid LOD level".into());
+    }
+    let db = api.storage().map_err(|error| error.to_string())?;
+    let (version, updated_at, data) = if z == 0 {
+        let Some(row) = db.map_tile(dim, x, y).map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        let mut data = Vec::with_capacity(1025);
+        data.push(0);
+        let mut colors = [0u8; 1024];
+        let len = row.colors.len().min(1024);
+        colors[..len].copy_from_slice(&row.colors[..len]);
+        data.extend_from_slice(&colors);
+        (row.version, row.updated_at, data)
+    } else {
+        let Some(row) = db
+            .map_lod_tile(dim, z, x, y)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        (row.version, row.updated_at, row.colors)
+    };
+    let etag = lod_window_etag_entries(dim, z, &[(x, y, version, updated_at)]);
+    // Container: magic "OVT2", u8 z, i32 x, i32 y, i64 version, u32 len, data.
+    let mut out = Vec::with_capacity(24 + data.len());
+    out.extend_from_slice(b"OVT2");
+    out.push(z as u8);
+    out.extend_from_slice(&x.to_le_bytes());
+    out.extend_from_slice(&y.to_le_bytes());
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    Ok(Some((out, etag)))
 }

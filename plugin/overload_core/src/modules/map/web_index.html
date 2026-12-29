@@ -126,6 +126,9 @@
   const btnCenter = document.getElementById('btn-center');
   const btnGrid = document.getElementById('btn-grid');
   const BASE_SCALE = 2;
+  const MAX_LOD = 3;
+  const TILE_PX_TARGET = 64;
+  const MAX_CONCURRENT_FETCHES = 1;
   const state = {
     dim: 'minecraft:overworld',
     meta: null,
@@ -133,31 +136,31 @@
     view: { x: 0, z: 0, zoom: 1 },
     layers: {},
     tiles: new Map(),
-    gridEnabled: true,
-    rafPending: false,
+    gridEnabled: false,
+    rafDirty: false,
     spawn: null,
     initialized: false,
     refreshMs: 3000,
-    lastWindow: '',
+    windowKey: '',
     windowEtag: null,
     revalidate: false,
     lastUpdate: 0,
-    tileRevision: 0,
-    lodCanvas: null,
-    lodRect: null,
-    lodDim: '',
-    lodRevision: -1,
     tileBusy: false,
     tileAgain: false,
     tileTimer: null
   };
-  const LOD_ZOOM = 0.5;
-  const LOD_PAD_CHUNKS = 12;
-  const LOD_MAX_CANVAS = 512;
 
   function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
   function pixelRatio() { return Math.max(1, window.devicePixelRatio || 1); }
   function scale() { return BASE_SCALE * state.view.zoom; }
+
+  function lodLevel() {
+    const zoom = state.view.zoom;
+    let level = 0;
+    while (level < MAX_LOD && 32 * (1 << level) * zoom < TILE_PX_TARGET) level++;
+    return level;
+  }
+  function blocksPerTile(level) { return 16 * (1 << level); }
 
   function worldToScreen(x, z) {
     const w = canvas.clientWidth || window.innerWidth;
@@ -178,7 +181,7 @@
     const d = pixelRatio();
     canvas.width = Math.max(1, Math.round(rect.width * d));
     canvas.height = Math.max(1, Math.round(rect.height * d));
-    draw();
+    requestDraw();
   }
 
   function setStatus(error) {
@@ -192,6 +195,16 @@
     }
   }
 
+  // Dirty-flag rAF rendering: coalesces pan/zoom/layer updates into one draw per frame.
+  function requestDraw() {
+    if (state.rafDirty) return;
+    state.rafDirty = true;
+    requestAnimationFrame(function () {
+      state.rafDirty = false;
+      draw();
+    });
+  }
+
   function drawLabel(text, x, y, color, size) {
     ctx.font = '600 ' + size + 'px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
     ctx.lineWidth = 3;
@@ -199,60 +212,6 @@
     ctx.strokeText(text, x, y);
     ctx.fillStyle = color;
     ctx.fillText(text, x, y);
-  }
-
-  function requestDraw() {
-    if (state.rafPending) return;
-    state.rafPending = true;
-    requestAnimationFrame(function () {
-      state.rafPending = false;
-      draw();
-    });
-  }
-
-  // Low-zoom LOD: precomposite visible tiles into one downscaled canvas (2-4 px per chunk)
-  // and draw it with a single drawImage per frame instead of thousands of per-tile calls.
-  function drawLodTiles(s, minCx, maxCx, minCz, maxCz) {
-    const pad = LOD_PAD_CHUNKS;
-    const align = 16;
-    const rect = state.lodRect;
-    const covers = state.lodCanvas && rect &&
-      state.lodDim === state.dim && state.lodRevision === state.tileRevision &&
-      minCx >= rect.minCx && maxCx <= rect.maxCx &&
-      minCz >= rect.minCz && maxCz <= rect.maxCz;
-    if (!covers) {
-      const rMinCx = Math.floor((minCx - pad) / align) * align;
-      const rMinCz = Math.floor((minCz - pad) / align) * align;
-      const rMaxCx = Math.ceil((maxCx + pad) / align) * align;
-      const rMaxCz = Math.ceil((maxCz + pad) / align) * align;
-      const cw = rMaxCx - rMinCx + 1;
-      const ch = rMaxCz - rMinCz + 1;
-      if (cw <= 0 || ch <= 0) return;
-      const ppc = clamp(Math.floor(LOD_MAX_CANVAS / Math.max(cw, ch)), 2, 4);
-      const lod = state.lodCanvas || document.createElement('canvas');
-      lod.width = cw * ppc;
-      lod.height = ch * ppc;
-      const lctx = lod.getContext('2d');
-      lctx.imageSmoothingEnabled = true;
-      lctx.clearRect(0, 0, lod.width, lod.height);
-      const prefix = state.dim + ':';
-      for (let cx = rMinCx; cx <= rMaxCx; cx++) {
-        for (let cz = rMinCz; cz <= rMaxCz; cz++) {
-          const tile = state.tiles.get(prefix + cx + ',' + cz);
-          if (!tile) continue;
-          lctx.drawImage(tile.canvas, (cx - rMinCx) * ppc, (cz - rMinCz) * ppc, ppc, ppc);
-        }
-      }
-      state.lodCanvas = lod;
-      state.lodRect = { minCx: rMinCx, minCz: rMinCz, maxCx: rMaxCx, maxCz: rMaxCz, cw: cw, ch: ch };
-      state.lodDim = state.dim;
-      state.lodRevision = state.tileRevision;
-    }
-    const r = state.lodRect;
-    const pos = worldToScreen(r.minCx * 16, r.minCz * 16);
-    const chunkPx = 16 * s;
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(state.lodCanvas, pos[0], pos[1], r.cw * chunkPx, r.ch * chunkPx);
   }
 
   function draw() {
@@ -263,48 +222,46 @@
     ctx.fillStyle = '#0b0d10';
     ctx.fillRect(0, 0, w, h);
     const s = scale();
+    const level = lodLevel();
+    const bs = blocksPerTile(level);
     const left = state.view.x - w / (2 * s);
     const right = state.view.x + w / (2 * s);
     const top = state.view.z - h / (2 * s);
     const bottom = state.view.z + h / (2 * s);
-    const minCx = Math.floor(left / 16), maxCx = Math.floor(right / 16);
-    const minCz = Math.floor(top / 16), maxCz = Math.floor(bottom / 16);
 
-    // Faint chunk grid for orientation (auto-hidden below 0.75x unless toggled on).
-    const gridVisible = state.view.zoom >= 0.75 && state.gridEnabled;
-    if (gridVisible) {
-      ctx.strokeStyle = 'rgba(107, 114, 128, 0.13)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let cx = minCx; cx <= maxCx + 1; cx++) {
-        const sx = Math.round(worldToScreen(cx * 16, 0)[0]) + 0.5;
-        ctx.moveTo(sx, 0); ctx.lineTo(sx, h);
+    // Chunk grid: strictly off below 0.75x; user toggle persists across layers/refresh.
+    if (state.view.zoom >= 0.75 && state.gridEnabled) {
+      const minCx = Math.floor(left / 16), maxCx = Math.floor(right / 16);
+      const minCz = Math.floor(top / 16), maxCz = Math.floor(bottom / 16);
+      if (maxCx - minCx <= 256 && maxCz - minCz <= 256) {
+        ctx.strokeStyle = 'rgba(107, 114, 128, 0.13)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let cx = minCx; cx <= maxCx + 1; cx++) {
+          const sx = Math.round(worldToScreen(cx * 16, 0)[0]) + 0.5;
+          ctx.moveTo(sx, 0); ctx.lineTo(sx, h);
+        }
+        for (let cz = minCz; cz <= maxCz + 1; cz++) {
+          const sy = Math.round(worldToScreen(0, cz * 16)[1]) + 0.5;
+          ctx.moveTo(0, sy); ctx.lineTo(w, sy);
+        }
+        ctx.stroke();
       }
-      for (let cz = minCz; cz <= maxCz + 1; cz++) {
-        const sy = Math.round(worldToScreen(0, cz * 16)[1]) + 0.5;
-        ctx.moveTo(0, sy); ctx.lineTo(w, sy);
-      }
-      ctx.stroke();
     }
 
-    // Rendered 16x16 tiles: on low zoom use one precomposited LOD image (hard threshold),
-    // otherwise draw visible tiles individually via spatial lookup.
-    if (state.view.zoom < LOD_ZOOM) {
-      drawLodTiles(s, minCx, maxCx, minCz, maxCz);
-    } else {
-      ctx.imageSmoothingEnabled = false;
-      const prefix = state.dim + ':';
-      const buf = 1;
-      const ts = 16 * s;
-      for (let cx = minCx - buf; cx <= maxCx + buf; cx++) {
-        for (let cz = minCz - buf; cz <= maxCz + buf; cz++) {
-          const key = prefix + cx + ',' + cz;
-          const tile = state.tiles.get(key);
-          if (!tile) continue;
-          const pos = worldToScreen(tile.cx * 16, tile.cz * 16);
-          if (pos[0] + ts < 0 || pos[1] + ts < 0 || pos[0] > w || pos[1] > h) continue;
-          ctx.drawImage(tile.canvas, pos[0], pos[1], ts, ts);
-        }
+    // LOD pyramid tiles at the level chosen for the current zoom.
+    const minX = Math.floor(left / bs) - 1, maxX = Math.floor(right / bs) + 1;
+    const minY = Math.floor(top / bs) - 1, maxY = Math.floor(bottom / bs) + 1;
+    ctx.imageSmoothingEnabled = level > 0;
+    const prefix = state.dim + ':' + level + ':';
+    const ts = bs * s;
+    for (let tx = minX; tx <= maxX; tx++) {
+      for (let ty = minY; ty <= maxY; ty++) {
+        const tile = state.tiles.get(prefix + tx + ',' + ty);
+        if (!tile) continue;
+        const pos = worldToScreen(tx * bs, ty * bs);
+        if (pos[0] + ts < 0 || pos[1] + ts < 0 || pos[0] > w || pos[1] > h) continue;
+        ctx.drawImage(tile.canvas, pos[0], pos[1], ts, ts);
       }
     }
 
@@ -318,11 +275,11 @@
         ctx.lineWidth = 1.5;
         for (const chunk of region.chunks) {
           const pos = worldToScreen(chunk[0] * 16, chunk[1] * 16);
-          const ts = 16 * s;
+          const cts = 16 * s;
           ctx.fillStyle = fill;
-          ctx.fillRect(pos[0], pos[1], ts, ts);
+          ctx.fillRect(pos[0], pos[1], cts, cts);
           ctx.strokeStyle = border;
-          ctx.strokeRect(pos[0] + 0.5, pos[1] + 0.5, Math.max(1, ts - 1), Math.max(1, ts - 1));
+          ctx.strokeRect(pos[0] + 0.5, pos[1] + 0.5, Math.max(1, cts - 1), Math.max(1, cts - 1));
         }
         if (region.name) {
           const first = region.chunks[0];
@@ -395,7 +352,6 @@
     }
   }
 
-  // Relief/hillshade is computed on the backend; the client only converts RGBA to a canvas.
   function tileCanvasFromRgba(rgba) {
     const img = new ImageData(new Uint8ClampedArray(rgba), 16, 16);
     const element = document.createElement('canvas');
@@ -405,37 +361,76 @@
     return element;
   }
 
-  // Binary payload: "OVMT" + u32 count + count * (i32 cx, i32 cz, i64 version, 1024 bytes RGBA).
-  function applyBinaryTiles(buffer) {
-    if (buffer.byteLength < 8) throw new Error('bad tile payload');
+  // Compressed tile container: mode 0 = raw 1024 RGBA bytes, mode 1 = pixel RLE.
+  function decodeContainer(data) {
+    if (!data || data.length < 1) return null;
+    const mode = data[0];
+    if (mode === 0) {
+      const out = new Uint8Array(1024);
+      out.set(data.subarray(1, Math.min(1025, data.length)));
+      return out;
+    }
+    if (mode === 1) {
+      const out = new Uint8Array(1024);
+      let pos = 0;
+      let i = 1;
+      while (i + 5 <= data.length && pos < 1024) {
+        const count = data[i];
+        if (!count) return null;
+        const r = data[i + 1], g = data[i + 2], b = data[i + 3], a = data[i + 4];
+        i += 5;
+        for (let k = 0; k < count && pos < 1024; k++) {
+          out[pos++] = r; out[pos++] = g; out[pos++] = b; out[pos++] = a;
+        }
+      }
+      return pos === 1024 ? out : null;
+    }
+    return null;
+  }
+
+  // Batch payload: "OVW2" + u8 z + u32 count + count * (i32 x, i32 y, i64 version, u32 len, data).
+  function applyBatch(buffer) {
+    if (buffer.byteLength < 9) throw new Error('bad tile payload');
     const view = new DataView(buffer);
     const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
-    if (magic !== 'OVMT') throw new Error('bad tile payload magic');
-    const count = view.getUint32(4, true);
-    const prefix = state.dim + ':';
-    let offset = 8;
+    if (magic !== 'OVW2') throw new Error('bad tile payload magic');
+    const z = view.getUint8(4);
+    const count = view.getUint32(5, true);
+    const prefix = state.dim + ':' + z + ':';
+    let offset = 9;
     let changed = false;
     for (let i = 0; i < count; i++) {
-      if (offset + 1040 > buffer.byteLength) break;
-      const cx = view.getInt32(offset, true);
-      const cz = view.getInt32(offset + 4, true);
+      if (offset + 20 > buffer.byteLength) break;
+      const x = view.getInt32(offset, true);
+      const y = view.getInt32(offset + 4, true);
       const version = Number(view.getBigInt64(offset + 8, true));
-      offset += 16;
-      const key = prefix + cx + ',' + cz;
+      const len = view.getUint32(offset + 16, true);
+      offset += 20;
+      if (offset + len > buffer.byteLength) break;
+      const data = new Uint8Array(buffer, offset, len);
+      offset += len;
+      const key = prefix + x + ',' + y;
       const existing = state.tiles.get(key);
       if (!existing || existing.version !== version) {
-        const rgba = new Uint8Array(buffer, offset, 1024);
-        state.tiles.set(key, {
-          cx: cx,
-          cz: cz,
-          version: version,
-          canvas: tileCanvasFromRgba(rgba)
-        });
+        const rgba = decodeContainer(data);
+        if (!rgba) continue;
+        state.tiles.set(key, { z: z, x: x, y: y, version: version, canvas: tileCanvasFromRgba(rgba) });
         changed = true;
       }
-      offset += 1024;
     }
     return changed;
+  }
+
+  function pruneTiles(level, win) {
+    const prefix = state.dim + ':' + level + ':';
+    const pad = 4;
+    const keep = new Set();
+    for (let x = win.minX - pad; x <= win.maxX + pad; x++) {
+      for (let y = win.minY - pad; y <= win.maxY + pad; y++) keep.add(prefix + x + ',' + y);
+    }
+    for (const key of Array.from(state.tiles.keys())) {
+      if (!keep.has(key)) state.tiles.delete(key);
+    }
   }
 
   async function fetchJson(url) {
@@ -501,7 +496,7 @@
       checkbox.checked = state.layers[entry.key] !== false;
       checkbox.addEventListener('change', function () {
         state.layers[entry.key] = checkbox.checked;
-        draw();
+        requestDraw();
       });
       const text = document.createElement('span');
       text.textContent = entry.label;
@@ -543,21 +538,22 @@
       }
     }
     state.initialized = true;
-    draw();
+    requestDraw();
   }
 
-  function visibleChunkWindow() {
+  function visibleTileWindow(level) {
+    const bs = blocksPerTile(level);
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
     const s = scale();
     const left = state.view.x - w / (2 * s), right = state.view.x + w / (2 * s);
     const top = state.view.z - h / (2 * s), bottom = state.view.z + h / (2 * s);
-    let minCx = Math.floor(left / 16), maxCx = Math.floor(right / 16);
-    let minCz = Math.floor(top / 16), maxCz = Math.floor(bottom / 16);
-    const centerCx = Math.floor(state.view.x / 16), centerCz = Math.floor(state.view.z / 16);
-    if (maxCx - minCx + 1 > 64) { minCx = centerCx - 31; maxCx = centerCx + 32; }
-    if (maxCz - minCz + 1 > 64) { minCz = centerCz - 31; maxCz = centerCz + 32; }
-    return { minCx: minCx, maxCx: maxCx, minCz: minCz, maxCz: maxCz };
+    let minX = Math.floor(left / bs) - 1, maxX = Math.floor(right / bs) + 1;
+    let minY = Math.floor(top / bs) - 1, maxY = Math.floor(bottom / bs) + 1;
+    const centerX = Math.floor(state.view.x / bs), centerY = Math.floor(state.view.z / bs);
+    if (maxX - minX + 1 > 30) { minX = centerX - 14; maxX = centerX + 15; }
+    if (maxY - minY + 1 > 30) { minY = centerY - 14; maxY = centerY + 15; }
+    return { minX: minX, maxX: maxX, minY: minY, maxY: maxY };
   }
 
   function scheduleTiles(delay, revalidate) {
@@ -567,19 +563,22 @@
   }
 
   async function fetchTiles() {
-    // Single-flight guard: at most one tile window request in flight.
+    // Concurrency limit: at most MAX_CONCURRENT_FETCHES tile window requests in flight.
     if (state.tileBusy) { state.tileAgain = true; return; }
-    const win = visibleChunkWindow();
-    const windowKey = state.dim + ':' + win.minCx + ',' + win.maxCx + ',' + win.minCz + ',' + win.maxCz;
-    const sameWindow = windowKey === state.lastWindow;
+    const level = lodLevel();
+    const win = visibleTileWindow(level);
+    const windowKey = state.dim + ':' + level + ':' +
+      win.minX + ',' + win.maxX + ',' + win.minY + ',' + win.maxY;
+    const sameWindow = windowKey === state.windowKey;
     const revalidate = state.revalidate;
     state.revalidate = false;
     if (sameWindow && !revalidate) return;
     state.tileBusy = true;
     try {
-      const url = '/api/tiles?dim=' + encodeURIComponent(state.dim) +
-        '&min_cx=' + win.minCx + '&max_cx=' + win.maxCx +
-        '&min_cz=' + win.minCz + '&max_cz=' + win.maxCz + '&format=bin';
+      const url = '/api/v2/tiles?dim=' + encodeURIComponent(state.dim) +
+        '&z=' + level +
+        '&min_x=' + win.minX + '&max_x=' + win.maxX +
+        '&min_y=' + win.minY + '&max_y=' + win.maxY;
       const headers = {};
       if (sameWindow && state.windowEtag) headers['If-None-Match'] = state.windowEtag;
       const response = await fetch(url, { headers: headers });
@@ -598,12 +597,12 @@
       }
       const etag = response.headers.get('ETag');
       const buffer = await response.arrayBuffer();
-      const changed = applyBinaryTiles(buffer);
-      if (changed) state.tileRevision++;
-      state.lastWindow = windowKey;
+      const changed = applyBatch(buffer);
+      state.windowKey = windowKey;
       if (etag) state.windowEtag = etag;
       state.lastUpdate = Date.now();
       setStatus(null);
+      pruneTiles(level, win);
       if (changed) requestDraw();
     } catch (error) {
       setStatus(error.message);
@@ -622,7 +621,8 @@
       await refreshMeta(false);
       const nextRevision = state.meta ? state.meta.revision : null;
       if (previousRevision !== null && previousRevision !== nextRevision) {
-        // Revalidate only the current viewport window (304 if its tiles did not change).
+        // Revalidate only the current viewport window with If-None-Match (304 if unchanged);
+        // never clear the tile cache on global revision changes.
         scheduleTiles(0, true);
       }
       await refreshOverlays(false);
@@ -716,13 +716,10 @@
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
 
-  let wheelTimer = null;
   canvas.addEventListener('wheel', function (event) {
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const factor = Math.exp(-event.deltaY * 0.0015);
-    if (wheelTimer) return;
-    wheelTimer = setTimeout(function () { wheelTimer = null; }, 16);
     setZoom(state.view.zoom * factor, event.clientX - rect.left, event.clientY - rect.top);
   }, { passive: false });
 
@@ -738,7 +735,7 @@
     state.gridEnabled = !state.gridEnabled;
     btnGrid.style.borderColor = state.gridEnabled ? 'var(--amber)' : '';
     btnGrid.textContent = state.gridEnabled ? 'Grid' : 'Grid (off)';
-    draw();
+    requestDraw();
   });
   btnCenter.addEventListener('click', function () {
     const spawn = state.spawn;
@@ -755,16 +752,19 @@
       state.view.x = 0;
       state.view.z = 0;
     }
-    state.lastWindow = '';
-    draw();
-    scheduleTiles(0, true);
+    state.windowKey = '';
+    state.windowEtag = null;
+    requestDraw();
+    scheduleTiles(0, false);
   });
   dimSelect.addEventListener('change', function () {
     state.dim = dimSelect.value;
     state.overlays = { markers: [], regions: [], players: [] };
-    state.lastWindow = '';
-    draw();
+    state.windowKey = '';
+    state.windowEtag = null;
+    requestDraw();
     refreshOverlays(false).catch(function (error) { setStatus(error.message); });
+    scheduleTiles(0, false);
   });
 
   window.addEventListener('resize', function () {
@@ -777,9 +777,9 @@
     try {
       await refreshMeta(true);
       await refreshOverlays(true);
-      draw();
-      state.lastWindow = '';
-      scheduleTiles(0, true);
+      requestDraw();
+      state.windowKey = '';
+      scheduleTiles(0, false);
       setStatus(null);
     } catch (error) {
       setStatus(error.message);

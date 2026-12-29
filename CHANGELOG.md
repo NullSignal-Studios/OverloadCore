@@ -3,6 +3,30 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.0] - 2026-12-29
+
+Major map module update: backend-only rendering, LOD tile pyramid (z1..z3), per-tile revisions, binary tile API.
+
+### Added
+
+- **LOD pyramid** `map_lod_tiles` (z1 2x2, z2 4x4, z3 8x8 chunks): compressed 16x16 tiles built
+  incrementally from children in `on_tick` (seeded on enable) and on demand from web requests.
+- `render_version` column on `map_tiles` (idempotent migration, old tiles = 0) and on `map_lod_tiles`;
+  backfill without `force` re-renders stale tiles (`render_version < RENDER_VERSION`).
+- New binary endpoints: `GET /api/v2/tiles?dim=&z=&min_x=&max_x=&min_y=&max_y=` (`OVW2` batch) and
+  `GET /api/tile?dim=&z=&x=&y=` (`OVT2` single), with per-window/per-tile ETag and `304`.
+- Tile container compression (raw/RLE), `/map lod rebuild` command to re-queue the whole pyramid.
+- Web map picks the pyramid level per zoom (>=64px per tile) so low zoom draws/requests tens of
+  tiles instead of thousands.
+
+### Changed
+
+- Renderer split into palette, hillshade (seamless cross-chunk edges), depth water colour and
+  coastline accent; client does no tile post-processing.
+- `/api/meta` revision now includes LOD tile revisions; frontend revalidates the current window
+  via `If-None-Match` instead of clearing the tile cache.
+- PNG-less compact binary container used for stored LOD tiles.
+
 ## [1.1.35] - 2026-12-29
 
 Point fix: centered map backfill, single backend hillshade, window ETag and binary tiles.

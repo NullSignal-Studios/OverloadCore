@@ -23,11 +23,15 @@ use crate::{
     core::config::MapWebConfig,
 };
 
-use super::{api_overlays_json, normalize_map_dim, web_meta_json, web_tiles_binary, web_tiles_json};
+use super::{
+    api_overlays_json, normalize_map_dim, web_lod_tile_binary, web_lod_tiles_binary, web_meta_json,
+    web_tiles_binary, web_tiles_json,
+};
 
 const INDEX_HTML: &str = include_str!("web_index.html");
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_TILE_WINDOW_CHUNKS: i64 = 64;
+const MAX_LOD_WINDOW: i64 = 32;
 const MAX_CONNECTIONS: usize = 32;
 
 static ACTIVE_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
@@ -282,6 +286,8 @@ fn route(method: &str, target: &str, headers: &HashMap<String, String>) -> WebRe
             json_response(200, api_overlays_json(api, dim.as_deref(), layer.as_deref()))
         }),
         "/api/tiles" => with_api(|api| tiles_response(api, &query, headers)),
+        "/api/v2/tiles" => with_api(|api| lod_tiles_response(api, &query, headers)),
+        "/api/tile" => with_api(|api| lod_tile_response(api, &query, headers)),
         _ => json_response(404, json!({ "error": "not found" })),
     }
 }
@@ -378,6 +384,107 @@ fn tiles_response(api: &OverloadAPI, query: &HashMap<String, String>, headers: &
             resp
         }
         Err(message) => json_response(503, json!({ "error": message })),
+    }
+}
+
+fn lod_tiles_response(
+    api: &OverloadAPI,
+    query: &HashMap<String, String>,
+    headers: &HashMap<String, String>,
+) -> WebResponse {
+    let dim = query_value(query, "dim")
+        .map(normalize_map_dim)
+        .unwrap_or_else(|| "minecraft:overworld".to_owned());
+    let z = match parse_i32_query(query, "z") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let min_x = match parse_i32_query(query, "min_x") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let max_x = match parse_i32_query(query, "max_x") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let min_y = match parse_i32_query(query, "min_y") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let max_y = match parse_i32_query(query, "max_y") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let width = i64::from(max_x) - i64::from(min_x) + 1;
+    let height = i64::from(max_y) - i64::from(min_y) + 1;
+    if width <= 0 || height <= 0 {
+        return json_response(
+            400,
+            json!({ "error": "invalid tile window: min_x/max_x and min_y/max_y must satisfy min <= max" }),
+        );
+    }
+    if width > MAX_LOD_WINDOW || height > MAX_LOD_WINDOW {
+        return json_response(
+            400,
+            json!({ "error": format!("LOD tile window too large: max {MAX_LOD_WINDOW}x{MAX_LOD_WINDOW}") }),
+        );
+    }
+    match web_lod_tiles_binary(api, &dim, z, min_x, max_x, min_y, max_y) {
+        Ok((body, tag)) => binary_tile_response(body, tag, headers),
+        Err(message) => json_response(503, json!({ "error": message })),
+    }
+}
+
+fn lod_tile_response(
+    api: &OverloadAPI,
+    query: &HashMap<String, String>,
+    headers: &HashMap<String, String>,
+) -> WebResponse {
+    let dim = query_value(query, "dim")
+        .map(normalize_map_dim)
+        .unwrap_or_else(|| "minecraft:overworld".to_owned());
+    let z = match parse_i32_query(query, "z") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let x = match parse_i32_query(query, "x") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let y = match parse_i32_query(query, "y") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match web_lod_tile_binary(api, &dim, z, x, y) {
+        Ok(Some((body, tag))) => binary_tile_response(body, tag, headers),
+        Ok(None) => json_response(404, json!({ "error": "map tile not found" })),
+        Err(message) => json_response(503, json!({ "error": message })),
+    }
+}
+
+fn binary_tile_response(
+    body: Vec<u8>,
+    tag: String,
+    headers: &HashMap<String, String>,
+) -> WebResponse {
+    let etag = format!("\"{tag}\"");
+    if etag_matches(headers.get("if-none-match"), &tag) {
+        return WebResponse {
+            status: 304,
+            content_type: "application/octet-stream",
+            body: Vec::new(),
+            html: false,
+            etag: Some(etag),
+            cache_control: Some("public, max-age=30".into()),
+        };
+    }
+    WebResponse {
+        status: 200,
+        content_type: "application/octet-stream",
+        body,
+        html: false,
+        etag: Some(etag),
+        cache_control: Some("public, max-age=30".into()),
     }
 }
 
@@ -547,10 +654,12 @@ mod tests {
         assert!(index.html);
         let html = String::from_utf8(index.body).unwrap();
         assert!(html.contains("<canvas id=\"map\""));
-        assert!(html.contains("/api/tiles"));
-        assert!(html.contains("format=bin"));
-        assert!(html.contains("applyBinaryTiles"));
-        assert!(html.contains("drawLodTiles"));
+        assert!(html.contains("/api/v2/tiles"));
+        assert!(html.contains("/api/meta"));
+        assert!(html.contains("decodeContainer"));
+        assert!(html.contains("OVW2"));
+        assert!(html.contains("lodLevel"));
+        assert!(!html.contains("1.035") && !html.contains("decodeTile"));
         assert!(!html.contains("http://") && !html.contains("https://"));
 
         assert_eq!(route("GET", "/api/v1/config", &empty).status, 404);

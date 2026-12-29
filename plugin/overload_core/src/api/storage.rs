@@ -313,8 +313,22 @@ pub struct MapTileRow {
     pub cz: i32,
     pub version: i64,
     pub updated_at: i64,
+    pub render_version: i64,
     pub colors: Vec<u8>,
     pub heights: Vec<i16>,
+}
+
+/// One tile of the map LOD pyramid (`map_lod_tiles`, levels z=1..3): compressed 16x16 RGBA.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapLodRow {
+    pub dim: String,
+    pub z: i32,
+    pub x: i32,
+    pub y: i32,
+    pub version: i64,
+    pub updated_at: i64,
+    pub render_version: i64,
+    pub colors: Vec<u8>,
 }
 
 fn encode_i16(values: &[i16]) -> Vec<u8> {
@@ -341,8 +355,22 @@ fn map_tile_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MapTileRow> {
         cz: row.get(2)?,
         version: row.get(3)?,
         updated_at: row.get(4)?,
+        render_version: row.get(7)?,
         colors,
         heights: decode_i16(&heights),
+    })
+}
+
+fn map_lod_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MapLodRow> {
+    Ok(MapLodRow {
+        dim: row.get(0)?,
+        z: row.get(1)?,
+        x: row.get(2)?,
+        y: row.get(3)?,
+        version: row.get(4)?,
+        updated_at: row.get(5)?,
+        render_version: row.get(6)?,
+        colors: row.get(7)?,
     })
 }
 
@@ -1274,7 +1302,8 @@ impl Database {
 
     // --- 2D map tiles (tables are created lazily by the `map` module only when enabled) -------
 
-    /// Creates `map_tiles` and `map_hidden`; called by the map module on enable.
+    /// Creates the map tables and migrates `map_tiles.render_version` (idempotent); called by
+    /// the map module on enable. Existing world tiles are preserved.
     pub fn ensure_map_tables(&self) -> Result<(), StorageError> {
         let conn = self.lock()?;
         conn.execute_batch(
@@ -1292,9 +1321,48 @@ impl Database {
                  player_uuid TEXT PRIMARY KEY NOT NULL,
                  hidden      INTEGER NOT NULL DEFAULT 0,
                  updated_at  INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS map_lod_tiles (
+                 dim            TEXT NOT NULL,
+                 z              INTEGER NOT NULL,
+                 x              INTEGER NOT NULL,
+                 y              INTEGER NOT NULL,
+                 version        INTEGER NOT NULL,
+                 updated_at     INTEGER NOT NULL,
+                 render_version INTEGER NOT NULL DEFAULT 0,
+                 colors         BLOB NOT NULL,
+                 PRIMARY KEY (dim, z, x, y)
+             );
+             CREATE TABLE IF NOT EXISTS map_meta (
+                 key   TEXT PRIMARY KEY NOT NULL,
+                 value TEXT NOT NULL
              );",
         )
-        .map_err(|e| db_error("create map tables", e))
+        .map_err(|e| db_error("create map tables", e))?;
+        let has_render_version = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(map_tiles)")
+                .map_err(|e| db_error("map_tiles schema", e))?;
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| db_error("map_tiles schema rows", e))?;
+            let mut found = false;
+            for name in names {
+                if name.map_err(|e| db_error("map_tiles schema name", e))? == "render_version" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_render_version {
+            conn.execute(
+                "ALTER TABLE map_tiles ADD COLUMN render_version INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| db_error("migrate map_tiles render_version", e))?;
+        }
+        Ok(())
     }
 
     pub fn map_tile(
@@ -1305,7 +1373,7 @@ impl Database {
     ) -> Result<Option<MapTileRow>, StorageError> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT dim, cx, cz, version, updated_at, colors, heights
+            "SELECT dim, cx, cz, version, updated_at, colors, heights, render_version
              FROM map_tiles WHERE dim = ?1 AND cx = ?2 AND cz = ?3",
             params![dim, cx, cz],
             map_tile_row,
@@ -1338,7 +1406,7 @@ impl Database {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
-                "SELECT dim, cx, cz, version, updated_at, colors, heights
+                "SELECT dim, cx, cz, version, updated_at, colors, heights, render_version
                  FROM map_tiles
                  WHERE dim = ?1 AND cx BETWEEN ?2 AND ?3 AND cz BETWEEN ?4 AND ?5
                  ORDER BY cz, cx LIMIT ?6",
@@ -1365,6 +1433,7 @@ impl Database {
         cz: i32,
         colors: &[u8],
         heights: &[i16],
+        render_version: i64,
     ) -> Result<MapTileRow, StorageError> {
         if colors.len() != 16 * 16 * 4 || heights.len() != 16 * 16 {
             return Err(StorageError::new("invalid map tile dimensions"));
@@ -1374,25 +1443,55 @@ impl Database {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| db_error("begin map tile upsert", e))?;
-        let existing: Option<i64> = tx
+        let existing: Option<(i64, i64, Vec<u8>, Vec<u8>, i64)> = tx
             .query_row(
-                "SELECT version FROM map_tiles WHERE dim = ?1 AND cx = ?2 AND cz = ?3",
+                "SELECT version, updated_at, colors, heights, render_version
+                 FROM map_tiles WHERE dim = ?1 AND cx = ?2 AND cz = ?3",
                 params![dim, cx, cz],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()
             .map_err(|e| db_error("read map tile version", e))?;
-        let version = existing.unwrap_or(0).saturating_add(1);
+        if let Some((version, updated_at, old_colors, old_heights, old_rv)) = &existing {
+            // Same pixels/heights: keep version/updated_at so ETags and caches stay stable;
+            // only stamp a newer render_version if the algorithm version changed.
+            if old_colors.as_slice() == colors && old_heights.as_slice() == height_bytes.as_slice() {
+                if *old_rv != render_version {
+                    tx.execute(
+                        "UPDATE map_tiles SET render_version = ?1 WHERE dim = ?2 AND cx = ?3 AND cz = ?4",
+                        params![render_version, dim, cx, cz],
+                    )
+                    .map_err(|e| db_error("stamp map tile render_version", e))?;
+                    tx.commit()
+                        .map_err(|e| db_error("commit map tile render_version", e))?;
+                }
+                return Ok(MapTileRow {
+                    dim: dim.to_owned(),
+                    cx,
+                    cz,
+                    version: *version,
+                    updated_at: *updated_at,
+                    render_version,
+                    colors: colors.to_vec(),
+                    heights: heights.to_vec(),
+                });
+            }
+        }
+        let version = existing
+            .map(|(version, _, _, _, _)| version)
+            .unwrap_or(0)
+            .saturating_add(1);
         let updated_at = unix_now();
         tx.execute(
-            "INSERT INTO map_tiles (dim, cx, cz, version, updated_at, colors, heights)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO map_tiles (dim, cx, cz, version, updated_at, colors, heights, render_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(dim, cx, cz) DO UPDATE SET
                  version = excluded.version,
                  updated_at = excluded.updated_at,
                  colors = excluded.colors,
-                 heights = excluded.heights",
-            params![dim, cx, cz, version, updated_at, colors, height_bytes],
+                 heights = excluded.heights,
+                 render_version = excluded.render_version",
+            params![dim, cx, cz, version, updated_at, colors, height_bytes, render_version],
         )
         .map_err(|e| db_error("upsert map tile", e))?;
         tx.commit()
@@ -1403,9 +1502,202 @@ impl Database {
             cz,
             version,
             updated_at,
+            render_version,
             colors: colors.to_vec(),
             heights: heights.to_vec(),
         })
+    }
+
+    /// Stores a LOD pyramid tile (compressed container bytes), incrementing `version`.
+    pub fn map_lod_upsert_tile(
+        &self,
+        dim: &str,
+        z: i32,
+        x: i32,
+        y: i32,
+        colors: &[u8],
+        render_version: i64,
+    ) -> Result<MapLodRow, StorageError> {
+        if colors.is_empty() {
+            return Err(StorageError::new("empty map LOD tile"));
+        }
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin map LOD upsert", e))?;
+        let existing: Option<(i64, i64, Vec<u8>, i64)> = tx
+            .query_row(
+                "SELECT version, updated_at, colors, render_version
+                 FROM map_lod_tiles WHERE dim = ?1 AND z = ?2 AND x = ?3 AND y = ?4",
+                params![dim, z, x, y],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| db_error("read map LOD version", e))?;
+        if let Some((version, updated_at, old_colors, old_rv)) = &existing {
+            // Identical rebuild: keep version/updated_at so ETag and caches stay stable.
+            if old_colors == colors && *old_rv == render_version {
+                return Ok(MapLodRow {
+                    dim: dim.to_owned(),
+                    z,
+                    x,
+                    y,
+                    version: *version,
+                    updated_at: *updated_at,
+                    render_version: *old_rv,
+                    colors: old_colors.clone(),
+                });
+            }
+        }
+        let version = existing.map(|(v, _, _, _)| v).unwrap_or(0).saturating_add(1);
+        let updated_at = unix_now();
+        tx.execute(
+            "INSERT INTO map_lod_tiles (dim, z, x, y, version, updated_at, render_version, colors)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(dim, z, x, y) DO UPDATE SET
+                 version = excluded.version,
+                 updated_at = excluded.updated_at,
+                 render_version = excluded.render_version,
+                 colors = excluded.colors",
+            params![dim, z, x, y, version, updated_at, render_version, colors],
+        )
+        .map_err(|e| db_error("upsert map LOD tile", e))?;
+        tx.commit()
+            .map_err(|e| db_error("commit map LOD upsert", e))?;
+        Ok(MapLodRow {
+            dim: dim.to_owned(),
+            z,
+            x,
+            y,
+            version,
+            updated_at,
+            render_version,
+            colors: colors.to_vec(),
+        })
+    }
+
+    pub fn map_lod_tile(
+        &self,
+        dim: &str,
+        z: i32,
+        x: i32,
+        y: i32,
+    ) -> Result<Option<MapLodRow>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT dim, z, x, y, version, updated_at, render_version, colors
+             FROM map_lod_tiles WHERE dim = ?1 AND z = ?2 AND x = ?3 AND y = ?4",
+            params![dim, z, x, y],
+            map_lod_row,
+        )
+        .optional()
+        .map_err(|e| db_error("read map LOD tile", e))
+    }
+
+    pub fn map_lod_tiles_in_window(
+        &self,
+        dim: &str,
+        z: i32,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        limit: u32,
+    ) -> Result<Vec<MapLodRow>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT dim, z, x, y, version, updated_at, render_version, colors
+                 FROM map_lod_tiles
+                 WHERE dim = ?1 AND z = ?2 AND x BETWEEN ?3 AND ?4 AND y BETWEEN ?5 AND ?6
+                 ORDER BY y, x LIMIT ?7",
+            )
+            .map_err(|e| db_error("prepare map LOD window", e))?;
+        let rows = stmt
+            .query_map(
+                params![dim, z, min_x, max_x, min_y, max_y, i64::from(limit.max(1))],
+                map_lod_row,
+            )
+            .map_err(|e| db_error("query map LOD window", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_error("read map LOD row", e))?);
+        }
+        Ok(out)
+    }
+
+    pub fn map_lod_revision(&self) -> Result<(i64, i64), StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(version), 0) FROM map_lod_tiles",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| db_error("map LOD revision", e))
+    }
+
+    pub fn map_lod_count(&self, dim: &str, z: i32) -> Result<u64, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM map_lod_tiles WHERE dim = ?1 AND z = ?2",
+            params![dim, z],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("count map LOD tiles", e))
+    }
+
+    /// Whether at least one base tile exists inside the chunk rectangle covered by a LOD tile.
+    pub fn map_has_base_in_tile(
+        &self,
+        dim: &str,
+        z: i32,
+        x: i32,
+        y: i32,
+    ) -> Result<bool, StorageError> {
+        let step = (1i32 << z.max(1)).max(1);
+        let min_cx = x.saturating_mul(step);
+        let max_cx = min_cx.saturating_add(step - 1);
+        let min_cz = y.saturating_mul(step);
+        let max_cz = min_cz.saturating_add(step - 1);
+        let conn = self.lock()?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM map_tiles
+                 WHERE dim = ?1 AND cx BETWEEN ?2 AND ?3 AND cz BETWEEN ?4 AND ?5 LIMIT 1",
+                params![dim, min_cx, max_cx, min_cz, max_cz],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_error("check map base in tile", e))?;
+        Ok(found.is_some())
+    }
+
+    /// Distinct parent tile coordinates at level `z` for all existing base tiles.
+    pub fn map_base_parents(&self, z: i32) -> Result<Vec<(String, i32, i32)>, StorageError> {
+        let step = (1i32 << z.max(1)).max(1);
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT dim, cx, cz FROM map_tiles")
+            .map_err(|e| db_error("prepare map base parents", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i32>(1)?,
+                    row.get::<_, i32>(2)?,
+                ))
+            })
+            .map_err(|e| db_error("query map base parents", e))?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            let (dim, cx, cz) = row.map_err(|e| db_error("read map base parent", e))?;
+            let key = (dim, cx.div_euclid(step), cz.div_euclid(step));
+            if seen.insert(key.clone()) {
+                out.push(key);
+            }
+        }
+        Ok(out)
     }
 
     pub fn map_tiles_count(&self) -> Result<u64, StorageError> {
