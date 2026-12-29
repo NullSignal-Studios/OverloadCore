@@ -3,6 +3,21 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.6] - 2026-12-29
+
+Biome tints wired into render_chunk (grass/foliage/water) with safe fallback; RENDER_VERSION 5->6.
+
+### Added
+
+- `biome_grass_tint()` and `biome_water_tint()` applied per column via `level.biome_at()`,
+  with neutral fallback when biome is unknown (no panic, no black tiles).
+- Unit tests for biome tints (None fallback, swamp/mangrove water, etc.).
+
+### Changed
+
+- `render_chunk()` now uses biome tint for vegetation/water on top of the base `MapColor`.
+- `RENDER_VERSION` bumped to 6 so tiles get re-rendered with biome colours.
+
 ## [1.2.5] - 2026-12-29
 
 Visual pipeline 1.2.5: stronger hillshade/AO, micro-variation, clean water, coastline accent.

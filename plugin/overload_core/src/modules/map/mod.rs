@@ -129,6 +129,45 @@ pub fn water_color(rgba: [u8; 4], depth: i32) -> [u8; 4] {
     ]
 }
 
+/// Biome tint for vegetation blocks (grass/leaves/foliage). Falls back to neutral when
+/// the biome is unknown (e.g. unloaded chunk), so rendering never panics or turns black.
+pub fn biome_grass_tint(biome: Option<&str>) -> (f32, f32, f32) {
+    let Some(biome) = biome else {
+        return (1.0, 1.0, 1.0);
+    };
+    let b = biome.to_lowercase();
+    if b.contains("dark_forest") {
+        (0.62, 0.85, 0.55)
+    } else if b.contains("taiga") || b.contains("spruce") {
+        (0.80, 0.95, 0.88)
+    } else if b.contains("swamp") || b.contains("mangrove") {
+        (0.72, 0.80, 0.55)
+    } else if b.contains("savanna") {
+        (1.05, 0.95, 0.55)
+    } else if b.contains("jungle") {
+        (0.70, 0.95, 0.60)
+    } else if b.contains("desert") {
+        (0.95, 0.90, 0.75)
+    } else if b.contains("meadow") {
+        (1.02, 1.0, 0.92)
+    } else {
+        (0.96, 0.99, 0.96)
+    }
+}
+
+/// Biome tint for water (swamp/mangrove water is brownish; ocean water keeps clean blue).
+pub fn biome_water_tint(biome: Option<&str>) -> (f32, f32, f32) {
+    let Some(biome) = biome else {
+        return (1.0, 1.0, 1.0);
+    };
+    let b = biome.to_lowercase();
+    if b.contains("swamp") || b.contains("mangrove") {
+        (0.82, 0.86, 0.78)
+    } else {
+        (1.0, 1.0, 1.0)
+    }
+}
+
 /// Calm natural palette per block name (multiplicative RGB, alpha preserved):
 /// tones down acid lettuce grass/foliage, warms sand, neutralises stone/snow and
 /// shifts lavender ice toward pale ice-blue.
@@ -336,7 +375,7 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 5;
+pub const RENDER_VERSION: i64 = 6;
 /// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z5=32x32 chunks,
 /// i.e. 512x512 blocks per tile at z5).
 pub const MAX_LOD_LEVEL: i32 = 5;
@@ -986,6 +1025,10 @@ fn render_chunk(
     let mut colors = vec![0u8; 256 * 4];
     let base_x = cx.saturating_mul(16);
     let base_z = cz.saturating_mul(16);
+    // Biome tint is queried per column from the loaded level (safe fallback: no tint).
+    let level_biome_at = |wx: i32, wz: i32, y: i32| -> Option<String> {
+        level.biome_at(host, [wx, y, wz])
+    };
     // Pre-compute water depth per column for gradient.
     // Robust detection: water may be the top block (WorldSurface) or sit above a solid floor.
     let mut water_depth = vec![0i32; 256];
@@ -1079,9 +1122,25 @@ fn render_chunk(
                     .and_then(|s| host.block_state_string(s))
                     .unwrap_or_default();
                 rgba = material_palette(&name, rgba);
+                // Biome tint for vegetation (safe fallback: no tint when biome unknown).
+                if name.contains("grass") || name.contains("leaves") || name.contains("foliage") {
+                    let biome = level_biome_at(wx, wz, y);
+                    let (br, bg, bb) = biome_grass_tint(biome.as_deref());
+                    for c in 0..3usize {
+                        let f = [br, bg, bb][c];
+                        rgba[c] = (f32::from(rgba[c]) * f).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
                 // Depth-dependent water colour (lighter shallows, darker saturated depths).
                 if water_depth[idx] > 0 {
                     rgba = water_color(rgba, water_depth[idx]);
+                    // Biome water tint (safe fallback: no tint).
+                    let biome = level_biome_at(wx, wz, top_y);
+                    let (br, bg, bb) = biome_water_tint(biome.as_deref());
+                    for c in 0..3usize {
+                        let f = [br, bg, bb][c];
+                        rgba[c] = (f32::from(rgba[c]) * f).round().clamp(0.0, 255.0) as u8;
+                    }
                 } else {
                     // Subtle deterministic micro-variation on land to break flat spots.
                     let mv = surface_micro_variation(wx, wz);
@@ -2271,11 +2330,35 @@ mod tests {
         let leaves = material_palette("minecraft:oak_leaves", [127, 178, 56, 255]);
         assert!(leaves[1] < grass[1], "leaves darker than grass, got {:?} vs {:?}", leaves, grass);
         let ice = material_palette("minecraft:packed_ice", [180, 180, 255, 255]);
+        let ice = material_palette("minecraft:packed_ice", [180, 180, 255, 255]);
         assert!(ice[0] < ice[1] && ice[1] <= ice[2], "ice shifted toward blue, got {:?}", ice);
         let sand = material_palette("minecraft:sand", [254, 240, 168, 255]);
         assert!(sand[0] > sand[1] && sand[1] > sand[2], "sand should be warm beige, got {:?}", sand);
         assert!(sand[2] < 150, "sand must not be acid yellow, got {:?}", sand);
         assert_eq!(material_palette("minecraft:dirt", [100, 80, 60, 255]), [100, 80, 60, 255]);
+    }
+
+    #[test]
+    fn biome_grass_tint_falls_back_to_neutral() {
+        assert_eq!(biome_grass_tint(None), (1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn biome_grass_tint_varies_by_biome() {
+        let dark = biome_grass_tint(Some("minecraft:dark_forest"));
+        let plains = biome_grass_tint(Some("minecraft:plains"));
+        assert!(dark.0 < plains.0 && dark.1 < plains.1, "dark forest darker, got {:?} vs {:?}", dark, plains);
+        let swamp = biome_grass_tint(Some("minecraft:swamp"));
+        assert!(swamp.0 < 0.8 && swamp.1 < 0.85, "swamp darker/brownish, got {:?}", swamp);
+    }
+
+    #[test]
+    fn biome_water_tint_swamp_brownish() {
+        assert_eq!(biome_water_tint(None), (1.0, 1.0, 1.0));
+        let swamp = biome_water_tint(Some("minecraft:swamp"));
+        assert!(swamp.0 < 1.0 && swamp.1 < 1.0 && swamp.2 < 1.0, "swamp water brownish, got {:?}", swamp);
+        let ocean = biome_water_tint(Some("minecraft:ocean"));
+        assert_eq!(ocean, (1.0, 1.0, 1.0));
     }
 
     #[test]
