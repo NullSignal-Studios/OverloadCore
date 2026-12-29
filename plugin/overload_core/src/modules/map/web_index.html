@@ -133,7 +133,7 @@
     view: { x: 0, z: 0, zoom: 1 },
     layers: {},
     tiles: new Map(),
-    gridForced: false,
+    gridEnabled: true,
     rafPending: false,
     spawn: null,
     initialized: false,
@@ -215,7 +215,7 @@
     const minCz = Math.floor(top / 16), maxCz = Math.floor(bottom / 16);
 
     // Faint chunk grid for orientation (auto-hidden below 0.75x unless toggled on).
-    const gridVisible = (state.view.zoom >= 0.75) || state.gridForced;
+    const gridVisible = state.view.zoom >= 0.75 && state.gridEnabled;
     if (gridVisible) {
       ctx.strokeStyle = 'rgba(107, 114, 128, 0.13)';
       ctx.lineWidth = 1;
@@ -656,8 +656,9 @@
     setZoom(state.view.zoom / 1.25, canvas.clientWidth / 2, canvas.clientHeight / 2);
   });
   btnGrid.addEventListener('click', function () {
-    state.gridForced = !state.gridForced;
-    btnGrid.style.borderColor = state.gridForced ? 'var(--amber)' : '';
+    state.gridEnabled = !state.gridEnabled;
+    btnGrid.style.borderColor = state.gridEnabled ? 'var(--amber)' : '';
+    btnGrid.textContent = state.gridEnabled ? 'Grid' : 'Grid (off)';
     draw();
   });
   btnCenter.addEventListener('click', function () {

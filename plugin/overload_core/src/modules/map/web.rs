@@ -387,7 +387,7 @@ fn html_response(body: &str) -> WebResponse {
         body: body.as_bytes().to_vec(),
         html: true,
         etag: None,
-        cache_control: Some("public, max-age=3600".into()),
+        cache_control: Some("no-cache".into()),
     }
 }
 

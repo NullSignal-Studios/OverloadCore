@@ -652,6 +652,7 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("map backfill"));
     event.commands.push(Command::new("map backfill disk [radius:integer]"));
     event.commands.push(Command::new("map backfill forceload [radius:integer]"));
+    event.commands.push(Command::new("map backfill forceload [radius:integer] force"));
     event.commands.push(Command::new("map backfill status"));
     event.commands.push(Command::new("map backfill pause"));
     event.commands.push(Command::new("map backfill resume"));
