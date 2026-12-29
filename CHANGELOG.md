@@ -15,6 +15,13 @@ Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
   passwords/tokens/api keys.
 - Config section `[admin]`: `enabled`, `owners`, `console_owner`, `break_glass_ttl_secs`,
   `audit_destination`, `audit_file`, `mask_secrets`.
+- `ai_api` (v1.3.1): explicit scopes `read:status`, `read:map`, `admin:moderate`,
+  `admin:override` (legacy `read`/`actions` mapped for compatibility). `admin:override` is
+  never implicit.
+- `ai_api` token fields: `revoked`, `rate_limit_per_minute`. Runtime revoke/rotate endpoints
+  `POST /api/v1/tokens/<name>/revoke` and `/rotate`.
+- Per-token rate limiting with 429 responses; audit records include `source=ai_api` and
+  `override=<bool>`.
 
 Ice/water surface fix: rivers and lakes no longer show the bed through ice.
 

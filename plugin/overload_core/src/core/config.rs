@@ -354,6 +354,10 @@ pub struct AiApiTokenConfig {
     pub name: String,
     pub token: String,
     pub scopes: Vec<String>,
+    /// Revoked tokens are rejected even if present in config.
+    pub revoked: bool,
+    /// Per-token rate limit (requests per minute). 0 = use ai_api.max_limit.
+    pub rate_limit_per_minute: u64,
 }
 
 impl Default for AiApiTokenConfig {
@@ -362,9 +366,13 @@ impl Default for AiApiTokenConfig {
             name: String::new(),
             token: String::new(),
             scopes: Vec::new(),
+            revoked: false,
+            rate_limit_per_minute: 60,
         }
     }
 }
+
+
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

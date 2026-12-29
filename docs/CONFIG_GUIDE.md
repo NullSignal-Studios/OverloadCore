@@ -222,7 +222,7 @@ Catalog schema in `shop.toml`: `[[categories]]` with `id`, `title`, `icon`, `ite
 | `enabled` | `false` | Loopback Control Plane |
 | `bind` | `127.0.0.1:8787` | Loopback only; non-loopback rejected |
 | `max_limit` | `200` | Upper bound for `limit` in queries |
-| `tokens` | `[]` | `[[ai_api.tokens]]` with `name`, `token`, `scopes` |
+| `tokens` | `[]` | `[[ai_api.tokens]]` with `name`, `token`, `scopes`, `revoked`, `rate_limit_per_minute` (v1.3.1). Scopes: `read`, `investigate`, `config`, `actions` (legacy) or `read:status`, `read:map`, `admin:moderate`, `admin:override`. `admin:override` must be granted explicitly. |
 
 ### `[updates]` (v1.0.1)
 
