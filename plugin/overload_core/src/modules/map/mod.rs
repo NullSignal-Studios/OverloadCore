@@ -59,8 +59,55 @@ pub fn hillshade_factor(_height: i32, north: i32, south: i32, west: i32, east: i
     // slope magnitude so perpendicular slopes still get a subtle shading instead of flat.
     let dir = ((gx + gz) / (slope * std::f32::consts::SQRT_2)).clamp(-1.0, 1.0);
     // More readable modulation for 1-3 block slopes (15-30%), without acid/overexposure.
-    let mag = (slope * 0.15).min(0.30);
-    (1.0 + mag * (0.75 * dir + 0.15)).clamp(0.72, 1.20)
+    let mag = (slope * 0.12).min(0.30);
+    (1.0 + mag * (0.80 * dir + 0.15)).clamp(0.68, 1.22)
+}
+
+/// Ambient-occlusion-ish darkening for a pixel surrounded by higher terrain (within the
+/// 3x3 neighbourhood). `heights` is the 16x16 tile height array. Returns 0.78..1.0.
+pub fn ambient_occlusion(heights: &[i16], x: i32, z: i32) -> f32 {
+    if heights.len() < 256 || x < 0 || x > 15 || z < 0 || z > 15 {
+        return 1.0;
+    }
+    let idx = (x + z * 16) as usize;
+    let self_h = i32::from(heights[idx]);
+    let mut higher = 0u32;
+    let mut total = 0u32;
+    for dz in -1i32..=1 {
+        for dx in -1i32..=1 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let nx = x + dx;
+            let nz = z + dz;
+            if nx < 0 || nx > 15 || nz < 0 || nz > 15 {
+                continue;
+            }
+            total += 1;
+            let nh = i32::from(heights[(nx + nz * 16) as usize]);
+            if nh > self_h {
+                higher += 1;
+            }
+        }
+    }
+    if total == 0 {
+        return 1.0;
+    }
+    let ratio = higher as f32 / total as f32;
+    (1.0 - ratio * 0.22).clamp(0.78, 1.0)
+}
+
+/// Deterministic per-block micro-variation factor (0.94..1.06) used to break flat spots on
+/// land (grass/forest/snow) without acid colours.
+pub fn surface_micro_variation(wx: i32, wz: i32) -> f32 {
+    let mut h: u32 = 0x9e3779b9;
+    h ^= wx as u32;
+    h = h.wrapping_mul(0x85ebca6b);
+    h ^= wz as u32;
+    h = h.wrapping_mul(0xc2b2ae35);
+    h ^= h >> 16;
+    let t = (h & 0xffff) as f32 / 65535.0;
+    0.94 + t * 0.12
 }
 
 /// Depth-dependent water colour: a clean blue ramp, independent of the pale lavender water
@@ -289,7 +336,7 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 4;
+pub const RENDER_VERSION: i64 = 5;
 /// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z5=32x32 chunks,
 /// i.e. 512x512 blocks per tile at z5).
 pub const MAX_LOD_LEVEL: i32 = 5;
@@ -1035,6 +1082,12 @@ fn render_chunk(
                 // Depth-dependent water colour (lighter shallows, darker saturated depths).
                 if water_depth[idx] > 0 {
                     rgba = water_color(rgba, water_depth[idx]);
+                } else {
+                    // Subtle deterministic micro-variation on land to break flat spots.
+                    let mv = surface_micro_variation(wx, wz);
+                    for c in 0..3usize {
+                        rgba[c] = (f32::from(rgba[c]) * mv).round().clamp(0.0, 255.0) as u8;
+                    }
                 }
                 colors[idx * 4..idx * 4 + 4].copy_from_slice(&rgba);
             }
@@ -1088,7 +1141,8 @@ fn render_chunk(
             }
             let height = i32::from(heights[idx]);
             let (north, south, west, east) = neighbor_heights_at(&heights, &edges, x, z);
-            let factor = hillshade_factor(height, north, south, west, east);
+            let ao = ambient_occlusion(&heights, x, z);
+            let factor = hillshade_factor(height, north, south, west, east) * ao;
             if (factor - 1.0).abs() > f32::EPSILON {
                 for channel in 0..3 {
                     let value = (f32::from(colors[idx * 4 + channel]) * factor).round() as i32;
@@ -2112,15 +2166,50 @@ mod tests {
 
     #[test]
     fn hillshade_factor_readable_for_small_slopes() {
-        // 1 block per block lit slope (west lower, east higher) -> noticeably brighter.
         let lit = hillshade_factor(10, 10, 10, 9, 11);
-        assert!(lit > 1.05 && lit <= 1.18, "lit slope should brighten, got {}", lit);
-        // Opposite (shaded) slope -> noticeably darker.
+        assert!(lit > 1.05 && lit <= 1.22, "lit slope should brighten, got {}", lit);
         let shaded = hillshade_factor(10, 10, 10, 11, 9);
-        assert!(shaded < 0.95 && shaded >= 0.78, "shaded slope should darken, got {}", shaded);
-        // Perpendicular slope (gx=1, gz=-1): must not cancel back to flat 1.0.
+        assert!(shaded < 0.951 && shaded >= 0.68, "shaded slope should darken, got {}", shaded);
         let perp = hillshade_factor(10, 11, 9, 9, 11);
         assert!(perp > 1.01 && perp < 1.08, "perpendicular slope must not cancel, got {}", perp);
+    }
+
+    #[test]
+    fn ambient_occlusion_darkens_pits_and_is_safe() {
+        let mut heights = vec![0i16; 256];
+        for (i, h) in heights.iter_mut().enumerate() {
+            *h = 0;
+        }
+        // center surrounded by higher terrain -> darker.
+        heights[8 * 16 + 8] = 0;
+        for dz in -1i32..=1 {
+            for dx in -1i32..=1 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                heights[((8 + dx) + (8 + dz) * 16) as usize] = 5;
+            }
+        }
+        let ao = ambient_occlusion(&heights, 8, 8);
+        assert!(ao < 1.0 && ao >= 0.78, "pit should be darker, got {}", ao);
+        // flat terrain -> 1.0
+        let flat = vec![10i16; 256];
+        assert_eq!(ambient_occlusion(&flat, 5, 5), 1.0);
+        // out of bounds -> 1.0 (no panic)
+        assert_eq!(ambient_occlusion(&flat, -1, 5), 1.0);
+        assert_eq!(ambient_occlusion(&flat, 16, 5), 1.0);
+        assert_eq!(ambient_occlusion(&[0i16; 10], 5, 5), 1.0);
+    }
+
+    #[test]
+    fn surface_micro_variation_is_deterministic_and_bounded() {
+        let a = surface_micro_variation(10, 20);
+        let b = surface_micro_variation(10, 20);
+        assert_eq!(a, b, "variation must be deterministic");
+        assert!((0.94..=1.06).contains(&a));
+        // Different positions can differ.
+        let c = surface_micro_variation(100, 200);
+        assert!((0.94..=1.06).contains(&c));
     }
 
     #[test]

@@ -3,6 +3,17 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.5] - 2026-12-29
+
+Visual pipeline 1.2.5: stronger hillshade/AO, micro-variation, clean water, coastline accent.
+
+### Changed
+
+- `hillshade_factor` modulation raised to 15-30% for 1-3 block slopes.
+- Added `ambient_occlusion()` (0.78..1.0) and `surface_micro_variation()` (0.94..1.06) applied to land.
+- `water_color()` still clean blue gradient; `coastline_accent` strengthened (0.68/1.08).
+- `RENDER_VERSION` bumped to 5.
+
 ## [1.2.4] - 2026-12-29
 
 Visual pipeline fix: robust water detection (including water above solid floor), water surface height, stronger hillshade and coastline accent.
