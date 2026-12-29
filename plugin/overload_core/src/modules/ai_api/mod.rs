@@ -615,6 +615,10 @@ fn token_has_scope(token: &AiApiTokenConfig, scope: &str) -> bool {
 }
 
 fn require_scope(token: &AiApiTokenConfig, scope: &str) -> Result<(), ApiError> {
+    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    if cfg.security_mode.eq_ignore_ascii_case("relaxed") || !cfg.enforce_scopes {
+        return Ok(());
+    }
     if token_has_scope(token, scope) {
         Ok(())
     } else {
@@ -626,6 +630,10 @@ fn require_scope(token: &AiApiTokenConfig, scope: &str) -> Result<(), ApiError> 
 }
 
 fn check_rate_limit(token_name: &str, limit: u64) -> bool {
+    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    if cfg.security_mode.eq_ignore_ascii_case("relaxed") || !cfg.rate_limit_enabled {
+        return true;
+    }
     let limit = if limit == 0 { 60 } else { limit };
     let mut rt = token_runtime();
     let now = Instant::now();
@@ -1741,12 +1749,15 @@ fn handle_config_patch(
     }
     crate::modules::resync_command_trees_all(host, api);
     if let Ok(db) = api.storage() {
-        let keys = patch_object
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(",");
-        let _ = db.audit("ai_api_config_patch", Some(token_name), &format!("source=ai_api sections={keys}"));
+        let audit_enabled = current_config().map(|c| c.ai_api.audit_enabled).unwrap_or(true);
+        if audit_enabled {
+            let keys = patch_object
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = db.audit("ai_api_config_patch", Some(token_name), &format!("source=ai_api sections={keys}"));
+        }
     }
     Ok(json!({
         "ok": true,
@@ -2024,10 +2035,13 @@ fn handle_tool(
         .and_then(|c| c.ai_api.tokens.iter().find(|t| t.name == token_name).cloned())
         .map(|t| token_has_scope(&t, SCOPE_ADMIN_OVERRIDE))
         .unwrap_or(false);
-    let _ = db.audit(
-        "ai_api_tool",
-        Some(token_name),
-        &format!("source=ai_api tool={tool} args={args} override={}", override_status),
-    );
+    let audit_enabled = current_config().map(|c| c.ai_api.audit_enabled).unwrap_or(true);
+    if audit_enabled {
+        let _ = db.audit(
+            "ai_api_tool",
+            Some(token_name),
+            &format!("source=ai_api tool={tool} args={args} override={}", override_status),
+        );
+    }
     Ok(result)
 }

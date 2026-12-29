@@ -96,6 +96,10 @@ Passwords are stored as Argon2id hashes in `auth_users`; hashes never leave the 
 | `audit_destination` | `"sqlite"` | `"sqlite"` or `"file"` |
 | `audit_file` | `"admin_audit.log"` | Used when destination = `"file"` |
 | `mask_secrets` | `true` | Mask passwords/tokens/api keys in audit args |
+| `security_mode` | `"strict"` | `"relaxed"` or `"strict"` |
+| `enforce_roles` | `true` | Enforce role checks (relaxed disables) |
+| `require_break_glass` | `true` | Require break-glass for bypass |
+| `audit_enabled` | `true` | Write admin audit records |
 
 Commands: `/admin audit [limit]`, `/admin breakglass on|off`, `/admin role <player>`.
 
@@ -110,6 +114,7 @@ Commands: `/admin audit [limit]`, `/admin breakglass on|off`, `/admin role <play
 | `required` | `false` | If true, client must accept |
 | `fallback_message` | `"Resource pack failed to load; continuing without it."` | Shown on failure |
 | `sha1` | `""` | Optional SHA-1 override (hex, 40 chars) |
+| `enforce_roles` | `true` | Enforce role checks (relaxed disables) |
 
 Commands: `/rp status`, `/rp reload`.
 
@@ -236,7 +241,11 @@ Catalog schema in `shop.toml`: `[[categories]]` with `id`, `title`, `icon`, `ite
 | `enabled` | `false` | Loopback Control Plane |
 | `bind` | `127.0.0.1:8787` | Loopback only; non-loopback rejected |
 | `max_limit` | `200` | Upper bound for `limit` in queries |
-| `tokens` | `[]` | `[[ai_api.tokens]]` with `name`, `token`, `scopes`, `revoked`, `rate_limit_per_minute` (v1.3.1). Scopes: `read`, `investigate`, `config`, `actions` (legacy) or `read:status`, `read:map`, `admin:moderate`, `admin:override`. `admin:override` must be granted explicitly. |
+| `tokens` | `[]` | `[[ai_api.tokens]]` with `name`, `token`, `scopes`, `revoked`, `rate_limit_per_minute`. Scopes: `read`, `investigate`, `config`, `actions` (legacy) or `read:status`, `read:map`, `admin:moderate`, `admin:override`. `admin:override` must be granted explicitly. |
+| `security_mode` | `"strict"` | `"relaxed"` or `"strict"` |
+| `enforce_scopes` | `true` | Enforce scope checks (relaxed disables) |
+| `rate_limit_enabled` | `true` | Enable per-token rate limits |
+| `audit_enabled` | `true` | Write ai_api audit records |
 
 ### `[updates]` (v1.0.1)
 

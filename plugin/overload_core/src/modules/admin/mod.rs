@@ -99,6 +99,10 @@ pub fn is_break_glass_current(api: &OverloadAPI, source: &CommandSource) -> bool
     is_break_glass(api, source, &cfg)
 }
 
+fn relaxed(config: &crate::core::config::AdminConfig) -> bool {
+    config.security_mode.eq_ignore_ascii_case("relaxed") || !config.enforce_roles
+}
+
 pub fn has_role(
     api: &OverloadAPI,
     source: &CommandSource,
@@ -107,6 +111,9 @@ pub fn has_role(
 ) -> bool {
     if !config.enabled {
         return false;
+    }
+    if relaxed(config) {
+        return true;
     }
     if is_owner(api, source, config) {
         return true; // owner satisfies any role
@@ -150,6 +157,12 @@ pub fn deactivate_break_glass() {
 
 /// Returns true if the source currently has an active break-glass bypass.
 pub fn is_break_glass(api: &OverloadAPI, source: &CommandSource, config: &crate::core::config::AdminConfig) -> bool {
+    if relaxed(config) {
+        return true;
+    }
+    if !config.require_break_glass {
+        return true;
+    }
     if !is_owner(api, source, config) {
         return false;
     }
@@ -202,6 +215,9 @@ pub fn audit_action(
     let s = state();
     let cfg = s.config.clone();
     drop(s);
+    if !cfg.audit_enabled {
+        return;
+    }
 
     let actor = match source {
         CommandSource::Console { .. } => "console".to_owned(),

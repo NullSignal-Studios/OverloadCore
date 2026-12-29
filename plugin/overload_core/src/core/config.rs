@@ -337,6 +337,11 @@ pub struct AiApiConfig {
     pub max_limit: usize,
     /// Bearer tokens with granular scopes (`read`, `investigate`, `config`, `actions`).
     pub tokens: Vec<AiApiTokenConfig>,
+    /// "relaxed" or "strict".
+    pub security_mode: String,
+    pub enforce_scopes: bool,
+    pub rate_limit_enabled: bool,
+    pub audit_enabled: bool,
 }
 
 impl Default for AiApiConfig {
@@ -346,6 +351,10 @@ impl Default for AiApiConfig {
             bind: "127.0.0.1:8787".into(),
             max_limit: 200,
             tokens: Vec::new(),
+            security_mode: "strict".into(),
+            enforce_scopes: true,
+            rate_limit_enabled: true,
+            audit_enabled: true,
         }
     }
 }
@@ -604,6 +613,11 @@ pub struct AdminConfig {
     pub audit_file: String,
     /// Mask secrets in audit arguments (passwords, tokens, api keys).
     pub mask_secrets: bool,
+    /// "relaxed" or "strict".
+    pub security_mode: String,
+    pub enforce_roles: bool,
+    pub require_break_glass: bool,
+    pub audit_enabled: bool,
 }
 
 impl Default for AdminConfig {
@@ -616,6 +630,10 @@ impl Default for AdminConfig {
             audit_destination: "sqlite".into(),
             audit_file: "admin_audit.log".into(),
             mask_secrets: true,
+            security_mode: "strict".into(),
+            enforce_roles: true,
+            require_break_glass: true,
+            audit_enabled: true,
         }
     }
 }
@@ -632,6 +650,7 @@ pub struct ResourcepackConfig {
     pub fallback_message: String,
     /// Optional SHA-1 override (hex, 40 chars).
     pub sha1: String,
+    pub enforce_roles: bool,
 }
 
 impl Default for ResourcepackConfig {
@@ -644,6 +663,7 @@ impl Default for ResourcepackConfig {
             required: false,
             fallback_message: "Resource pack failed to load; continuing without it.".into(),
             sha1: String::new(),
+            enforce_roles: true,
         }
     }
 }

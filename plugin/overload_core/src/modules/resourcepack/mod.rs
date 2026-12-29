@@ -6,7 +6,7 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use mod_api::{Command, CommandSource, Flow, RegisterCommandsEvent, RunModCommandEvent, ServerHost};
+use mod_api::{Command, Flow, RegisterCommandsEvent, RunModCommandEvent, ServerHost};
 use sha1::{Digest, Sha1};
 
 use crate::{
@@ -28,14 +28,14 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::defaul
 pub struct ResourcepackModule;
 impl OverloadModule for ResourcepackModule {
     fn name(&self) -> &'static str { "resourcepack" }
-    fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+    fn on_enable(&self, _api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
         let mut s = state();
         s.config = config.resourcepack.clone();
         recompute(&mut s);
         Ok(())
     }
     fn on_disable(&self, _api: &OverloadAPI) {}
-    fn on_tick(&self, _host: &mut dyn ServerHost, api: &OverloadAPI, config: &OverloadConfig) {
+    fn on_tick(&self, _host: &mut dyn ServerHost, _api: &OverloadAPI, config: &OverloadConfig) {
         let mut s = state();
         s.config = config.resourcepack.clone();
         // recompute if sha1 override changed? Keep simple: only on enable/reload.
@@ -162,7 +162,9 @@ pub fn run_mod_command(host: &mut dyn ServerHost, api: &OverloadAPI, event: &mut
             admin::audit_action(api, host, &event.source, "rp status", &[], admin::is_break_glass_current(api, &event.source));
         }
         "reload" => {
-            if !admin::has_role_current(api, &event.source, "admin") {
+            let cfg_rp = state().config.clone();
+            let relaxed = !cfg_rp.enforce_roles;
+            if !relaxed && !admin::has_role_current(api, &event.source, "admin") {
                 let _ = host.commands().feedback(crate::api::text::colored("Permission denied", "red"));
                 return Flow::Cancel;
             }
