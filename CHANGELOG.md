@@ -3,6 +3,17 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.2.4] - 2026-12-29
+
+Visual pipeline fix: robust water detection (including water above solid floor), water surface height, stronger hillshade and coastline accent.
+
+### Changed
+
+- `render_chunk()`: water columns now use the water surface height for relief, so water reads flat/clean; water detection scans both down and up; `water_color()` still overrides floor colour with the clean blue ramp.
+- Hillshade modulation raised to 15-30% (1-3 block slopes) with the old `aspect = dx + dz` cancellation removed.
+- Coastline accent strengthened to 0.68 / 1.08 for a crisp 1-block shore contour.
+- Material palette adjusted for denser forest and calmer grass/sand.
+
 ## [1.2.3] - 2026-12-29
 
 Map overview: LOD pyramid up to z5, level-aware aggregation, clearer palette/coastline.

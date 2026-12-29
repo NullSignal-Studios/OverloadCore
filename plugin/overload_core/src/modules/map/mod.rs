@@ -58,8 +58,9 @@ pub fn hillshade_factor(_height: i32, north: i32, south: i32, west: i32, east: i
     // Projection of the slope onto the NW light direction (-1..1), normalized; combined with
     // slope magnitude so perpendicular slopes still get a subtle shading instead of flat.
     let dir = ((gx + gz) / (slope * std::f32::consts::SQRT_2)).clamp(-1.0, 1.0);
-    let mag = (slope / 5.0).min(0.20);
-    (1.0 + mag * (0.70 * dir + 0.12)).clamp(0.78, 1.18)
+    // More readable modulation for 1-3 block slopes (15-30%), without acid/overexposure.
+    let mag = (slope * 0.15).min(0.30);
+    (1.0 + mag * (0.75 * dir + 0.15)).clamp(0.72, 1.20)
 }
 
 /// Depth-dependent water colour: a clean blue ramp, independent of the pale lavender water
@@ -71,7 +72,8 @@ pub fn water_color(rgba: [u8; 4], depth: i32) -> [u8; 4] {
     let t = ((depth.clamp(1, 24) - 1) as f32 / 23.0).clamp(0.0, 1.0);
     let u = t.powf(0.85);
     let lerp = |a: f32, b: f32| a + (b - a) * u;
-    // shallow (100,170,235) -> deep (12,40,105)
+    // Clean blue ramp: shallow clear light blue -> deep saturated navy. Independent of
+    // the (possibly grey/brown) floor colour underneath.
     [
         lerp(100.0, 12.0).round().clamp(0.0, 255.0) as u8,
         lerp(170.0, 40.0).round().clamp(0.0, 255.0) as u8,
@@ -88,13 +90,13 @@ pub fn material_palette(name: &str, rgba: [u8; 4]) -> [u8; 4] {
         return rgba;
     }
     let (r, g, b) = if name.contains("leaves") || name.contains("foliage") {
-        // Forest/leaves: noticeably darker and denser green.
-        (0.58f32, 0.68, 0.66)
+        // Forest/leaves: markedly darker and denser green than grass.
+        (0.55f32, 0.64, 0.60)
     } else if name.contains("grass") {
-        // Grass/meadows: lighter, softer green than forest.
-        (0.92, 0.86, 0.90)
+        // Grass/meadows: lighter, softer green.
+        (0.90, 0.84, 0.88)
     } else if name.contains("sand") {
-        // Warm sand/beige, not acid yellow.
+        // Warm beige, not acid yellow.
         (0.90, 0.86, 0.76)
     } else if name.contains("stone") || name.contains("rock") || name.contains("cobble") {
         (0.95, 0.96, 0.98)
@@ -105,10 +107,21 @@ pub fn material_palette(name: &str, rgba: [u8; 4]) -> [u8; 4] {
     } else {
         (1.0, 1.0, 1.0)
     };
+    let desat = if name.contains("leaves") || name.contains("foliage") {
+        0.22
+    } else if name.contains("grass") {
+        0.12
+    } else {
+        0.0
+    };
+    let r_out = f32::from(rgba[0]) * r;
+    let g_out = f32::from(rgba[1]) * g;
+    let b_out = f32::from(rgba[2]) * b;
+    let gray = (r_out + g_out + b_out) / 3.0;
     [
-        (f32::from(rgba[0]) * r).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgba[1]) * g).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgba[2]) * b).round().clamp(0.0, 255.0) as u8,
+        (r_out * (1.0 - desat) + gray * desat).round().clamp(0.0, 255.0) as u8,
+        (g_out * (1.0 - desat) + gray * desat).round().clamp(0.0, 255.0) as u8,
+        (b_out * (1.0 - desat) + gray * desat).round().clamp(0.0, 255.0) as u8,
         rgba[3],
     ]
 }
@@ -927,31 +940,54 @@ fn render_chunk(
     let base_x = cx.saturating_mul(16);
     let base_z = cz.saturating_mul(16);
     // Pre-compute water depth per column for gradient.
+    // Robust detection: water may be the top block (WorldSurface) or sit above a solid floor.
     let mut water_depth = vec![0i32; 256];
+    let mut water_surface_y = vec![0i32; 256];
     for z in 0..16i32 {
         for x in 0..16i32 {
             let idx = (x + z * 16) as usize;
             let top_y = i32::from(heightmap[idx]) - 1;
             let wx = base_x + x;
             let wz = base_z + z;
-            // Check if top block is water.
             let top_state = level.block_state(host, [wx, top_y, wz]);
-            let is_water = top_state
+            let mut is_water = top_state
                 .and_then(|s| host.block_state_string(s))
                 .map(|s| s.starts_with("minecraft:water"))
                 .unwrap_or(false);
+            let mut surface = top_y;
+            let mut floor = top_y;
             if is_water {
-                // Scan down to find the floor.
-                let mut floor_y = top_y;
-                for y in (top_y.saturating_sub(32)..top_y).rev() {
+                // Scan down to find the (non-water) floor.
+                let mut found_floor = false;
+                for y in (top_y.saturating_sub(48)..top_y).rev() {
                     let Some(bs) = level.block_state(host, [wx, y, wz]) else { continue; };
                     if block_states.is_air(bs).unwrap_or(false) { continue; }
                     let name = host.block_state_string(bs).unwrap_or_default();
                     if name.starts_with("minecraft:water") { continue; }
-                    floor_y = y;
+                    floor = y;
+                    found_floor = true;
                     break;
                 }
-                water_depth[idx] = (top_y - floor_y).max(1);
+                if !found_floor {
+                    floor = top_y.saturating_sub(1).max(0);
+                }
+            } else {
+                // Top is probably a solid floor: scan upward for a water surface.
+                for y in (top_y + 1)..=(top_y + 16) {
+                    let Some(bs) = level.block_state(host, [wx, y, wz]) else { continue; };
+                    if block_states.is_air(bs).unwrap_or(false) { continue; }
+                    let name = host.block_state_string(bs).unwrap_or_default();
+                    if name.starts_with("minecraft:water") {
+                        is_water = true;
+                        surface = y;
+                        floor = top_y;
+                        break;
+                    }
+                }
+            }
+            if is_water {
+                water_depth[idx] = (surface - floor).max(1);
+                water_surface_y[idx] = surface;
             }
         }
     }
@@ -1002,6 +1038,13 @@ fn render_chunk(
                 }
                 colors[idx * 4..idx * 4 + 4].copy_from_slice(&rgba);
             }
+        }
+    }
+    // Water columns carry the water surface height (flat sea level) for clean relief on water.
+    for idx in 0..256usize {
+        if water_depth[idx] > 0 {
+            heights[idx] = (water_surface_y[idx] as i32)
+                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
         }
     }
     // Coastline accent: darken land next to water, brighten shallow water next to land.
