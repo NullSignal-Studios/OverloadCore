@@ -139,6 +139,8 @@
     initialized: false,
     refreshMs: 3000,
     lastWindow: '',
+    windowEtag: null,
+    revalidate: false,
     lastUpdate: 0,
     tileBusy: false,
     tileAgain: false,
@@ -334,38 +336,47 @@
     }
   }
 
-  function decodeTile(tile) {
-    const raw = new Uint8Array(1024);
-    const hex = tile.colors_hex || '';
-    for (let i = 0; i < 1024; i++) {
-      const value = parseInt(hex.substr(i * 2, 2), 16);
-      raw[i] = Number.isFinite(value) ? value : 0;
-    }
-    const heights = tile.heights || [];
-    const img = new ImageData(16, 16);
-    for (let z = 0; z < 16; z++) {
-      for (let x = 0; x < 16; x++) {
-        const idx = x + z * 16;
-        const off = idx * 4;
-        const alpha = raw[off + 3];
-        if (!alpha) continue;
-        let r = raw[off], g = raw[off + 1], b = raw[off + 2];
-        const h = heights[idx] || 0;
-        const east = x < 15 ? (heights[idx + 1] || 0) : h;
-        const south = z < 15 ? (heights[idx + 16] || 0) : h;
-        const avg = (east + south) / 2;
-        const factor = h > avg ? 1.035 : (h < avg ? 0.965 : 1);
-        img.data[off] = clamp(Math.round(r * factor), 0, 255);
-        img.data[off + 1] = clamp(Math.round(g * factor), 0, 255);
-        img.data[off + 2] = clamp(Math.round(b * factor), 0, 255);
-        img.data[off + 3] = alpha;
-      }
-    }
+  // Relief/hillshade is computed on the backend; the client only converts RGBA to a canvas.
+  function tileCanvasFromRgba(rgba) {
+    const img = new ImageData(new Uint8ClampedArray(rgba), 16, 16);
     const element = document.createElement('canvas');
     element.width = 16;
     element.height = 16;
     element.getContext('2d').putImageData(img, 0, 0);
     return element;
+  }
+
+  // Binary payload: "OVMT" + u32 count + count * (i32 cx, i32 cz, i64 version, 1024 bytes RGBA).
+  function applyBinaryTiles(buffer) {
+    if (buffer.byteLength < 8) throw new Error('bad tile payload');
+    const view = new DataView(buffer);
+    const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+    if (magic !== 'OVMT') throw new Error('bad tile payload magic');
+    const count = view.getUint32(4, true);
+    const prefix = state.dim + ':';
+    let offset = 8;
+    let changed = false;
+    for (let i = 0; i < count; i++) {
+      if (offset + 1040 > buffer.byteLength) break;
+      const cx = view.getInt32(offset, true);
+      const cz = view.getInt32(offset + 4, true);
+      const version = Number(view.getBigInt64(offset + 8, true));
+      offset += 16;
+      const key = prefix + cx + ',' + cz;
+      const existing = state.tiles.get(key);
+      if (!existing || existing.version !== version) {
+        const rgba = new Uint8Array(buffer, offset, 1024);
+        state.tiles.set(key, {
+          cx: cx,
+          cz: cz,
+          version: version,
+          canvas: tileCanvasFromRgba(rgba)
+        });
+        changed = true;
+      }
+      offset += 1024;
+    }
+    return changed;
   }
 
   async function fetchJson(url) {
@@ -490,49 +501,57 @@
     return { minCx: minCx, maxCx: maxCx, minCz: minCz, maxCz: maxCz };
   }
 
-  function scheduleTiles(delay, force) {
-    if (force) state.lastWindow = '';
+  function scheduleTiles(delay, revalidate) {
+    if (revalidate) state.revalidate = true;
     clearTimeout(state.tileTimer);
     state.tileTimer = setTimeout(fetchTiles, typeof delay === 'number' ? delay : 140);
   }
 
   async function fetchTiles() {
+    // Single-flight guard: at most one tile window request in flight.
     if (state.tileBusy) { state.tileAgain = true; return; }
     const win = visibleChunkWindow();
     const windowKey = state.dim + ':' + win.minCx + ',' + win.maxCx + ',' + win.minCz + ',' + win.maxCz;
-    if (windowKey === state.lastWindow) return;
-    state.lastWindow = windowKey;
+    const sameWindow = windowKey === state.lastWindow;
+    const revalidate = state.revalidate;
+    state.revalidate = false;
+    if (sameWindow && !revalidate) return;
     state.tileBusy = true;
     try {
       const url = '/api/tiles?dim=' + encodeURIComponent(state.dim) +
         '&min_cx=' + win.minCx + '&max_cx=' + win.maxCx +
-        '&min_cz=' + win.minCz + '&max_cz=' + win.maxCz;
-      const data = await fetchJson(url);
-      let changed = false;
-      for (const tile of data.tiles || []) {
-        const key = state.dim + ':' + tile.cx + ',' + tile.cz;
-        const existing = state.tiles.get(key);
-        if (!existing || existing.version !== tile.version) {
-          state.tiles.set(key, {
-            cx: tile.cx,
-            cz: tile.cz,
-            version: tile.version,
-            canvas: decodeTile(tile)
-          });
-          changed = true;
-        }
+        '&min_cz=' + win.minCz + '&max_cz=' + win.maxCz + '&format=bin';
+      const headers = {};
+      if (sameWindow && state.windowEtag) headers['If-None-Match'] = state.windowEtag;
+      const response = await fetch(url, { headers: headers });
+      if (response.status === 304) {
+        state.lastUpdate = Date.now();
+        setStatus(null);
+        return;
       }
+      if (!response.ok) {
+        let message = 'HTTP ' + response.status;
+        try {
+          const payload = await response.json();
+          if (payload && payload.error) message = payload.error;
+        } catch (error) { /* ignore non-JSON error body */ }
+        throw new Error(message);
+      }
+      const etag = response.headers.get('ETag');
+      const buffer = await response.arrayBuffer();
+      const changed = applyBinaryTiles(buffer);
+      state.lastWindow = windowKey;
+      if (etag) state.windowEtag = etag;
       state.lastUpdate = Date.now();
       setStatus(null);
-      if (changed) draw();
+      if (changed) requestDraw();
     } catch (error) {
       setStatus(error.message);
     } finally {
       state.tileBusy = false;
       if (state.tileAgain) {
         state.tileAgain = false;
-        state.lastWindow = '';
-        scheduleTiles(40, true);
+        scheduleTiles(40, false);
       }
     }
   }
@@ -543,7 +562,7 @@
       await refreshMeta(false);
       const nextRevision = state.meta ? state.meta.revision : null;
       if (previousRevision !== null && previousRevision !== nextRevision) {
-        state.lastWindow = '';
+        // Revalidate only the current viewport window (304 if its tiles did not change).
         scheduleTiles(0, true);
       }
       await refreshOverlays(false);

@@ -23,6 +23,7 @@ mod web;
 use crate::{
     api::{
         MapMarker, MapRegion, OverloadAPI, uuid_key,
+        storage::MapTileRow,
         text::{colored, plain},
     },
     core::{
@@ -66,6 +67,69 @@ pub fn water_depth_factor(depth: i32) -> f32 {
         return 1.0;
     }
     (1.0 - (depth as f32 / 16.0).min(1.0) * 0.25).max(0.75)
+}
+
+/// Builds backfill chunk positions for `radius`, ordered from the centre `(0, 0)` outwards
+/// (smallest squared distance first), so the spawn area is rendered first.
+pub fn backfill_positions(radius: i32) -> Vec<(i32, i32)> {
+    let mut positions = Vec::with_capacity(((2 * radius + 1).max(0) as usize).pow(2));
+    for cx in -radius..=radius {
+        for cz in -radius..=radius {
+            positions.push((cx, cz));
+        }
+    }
+    positions.sort_by_key(|&(cx, cz)| (cx * cx + cz * cz, cz, cx));
+    positions
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Deterministic ETag for a tile window: changes only when a tile inside the window changes
+/// (cx, cz, version, updated_at). Unrelated tiles elsewhere do not affect it.
+pub(crate) fn tiles_window_etag(dim: &str, rows: &[MapTileRow]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &byte in dim.as_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let mut feed = |bytes: &[u8]| {
+        hash ^= fnv1a64(bytes);
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    feed(&(rows.len() as u64).to_le_bytes());
+    for row in rows {
+        feed(&row.cx.to_le_bytes());
+        feed(&row.cz.to_le_bytes());
+        feed(&row.version.to_le_bytes());
+        feed(&row.updated_at.to_le_bytes());
+    }
+    format!("{hash:016x}")
+}
+
+/// Compact binary tile payload for `/api/tiles?format=bin`:
+/// magic `OVMT`, u32 tile count, then per tile: i32 cx, i32 cz, i64 version, 1024 bytes RGBA.
+/// Heights are omitted (relief is baked into `colors` on the backend).
+pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + rows.len() * 1040);
+    out.extend_from_slice(b"OVMT");
+    out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+    for row in rows {
+        out.extend_from_slice(&row.cx.to_le_bytes());
+        out.extend_from_slice(&row.cz.to_le_bytes());
+        out.extend_from_slice(&row.version.to_le_bytes());
+        let mut colors = [0u8; 1024];
+        let len = row.colors.len().min(1024);
+        colors[..len].copy_from_slice(&row.colors[..len]);
+        out.extend_from_slice(&colors);
+    }
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -1054,12 +1118,7 @@ fn cmd_backfill(
                 }
             }
             let force = force_override || invocation.literals.iter().any(|l| l == "force" || l == "--force");
-            let mut positions = Vec::new();
-            for cx in -radius..=radius {
-                for cz in -radius..=radius {
-                    positions.push((cx, cz));
-                }
-            }
+            let positions = backfill_positions(radius);
             let mut st = state();
             st.backfill = Some(BackfillTask {
                 dim: "minecraft:overworld".into(),
@@ -1420,6 +1479,67 @@ mod tests {
     }
 
     #[test]
+    fn backfill_positions_start_at_center_and_grow_outwards() {
+        let positions = backfill_positions(2);
+        assert_eq!(positions.len(), 25);
+        assert_eq!(positions[0], (0, 0));
+        let mut prev = 0i32;
+        for &(cx, cz) in &positions {
+            let dist = cx * cx + cz * cz;
+            assert!(dist >= prev, "positions must be ordered by distance");
+            prev = dist;
+        }
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                assert!(positions.contains(&(cx, cz)));
+            }
+        }
+    }
+
+    fn test_tile_row(cx: i32, cz: i32, version: i64) -> MapTileRow {
+        MapTileRow {
+            dim: "minecraft:overworld".into(),
+            cx,
+            cz,
+            version,
+            updated_at: 100,
+            colors: vec![7u8; 1024],
+            heights: vec![0i16; 256],
+        }
+    }
+
+    #[test]
+    fn tiles_window_etag_changes_only_when_window_tiles_change() {
+        let a = vec![test_tile_row(0, 0, 1), test_tile_row(1, 0, 1)];
+        let a2 = a.clone();
+        let b = vec![test_tile_row(0, 0, 2), test_tile_row(1, 0, 1)];
+        let e1 = tiles_window_etag("minecraft:overworld", &a);
+        let e2 = tiles_window_etag("minecraft:overworld", &a2);
+        let e3 = tiles_window_etag("minecraft:overworld", &b);
+        assert_eq!(e1, e2, "etag must be deterministic");
+        assert_ne!(e1, e3, "etag must change when a tile in the window changes");
+        // Other-dimension window with same tiles has a distinct etag.
+        assert_ne!(e1, tiles_window_etag("minecraft:the_nether", &a));
+    }
+
+    #[test]
+    fn encode_tiles_binary_layout_is_compact_and_complete() {
+        let rows = vec![test_tile_row(3, -4, 9), test_tile_row(-1, 2, 5)];
+        let bytes = encode_tiles_binary(&rows);
+        assert_eq!(&bytes[0..4], b"OVMT");
+        assert_eq!(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 2);
+        assert_eq!(bytes.len(), 8 + rows.len() * 1040);
+        // First tile header.
+        assert_eq!(i32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 3);
+        assert_eq!(i32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]), -4);
+        assert_eq!(
+            i64::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23]]),
+            9
+        );
+        assert_eq!(&bytes[24..32], &[7u8; 8]);
+    }
+
+    #[test]
     fn overlay_api_registers_updates_and_removes_markers_and_regions() {
         let api = OverloadAPI::new();
         api.register_map_marker(MapMarker {
@@ -1550,18 +1670,14 @@ pub(crate) fn web_meta_json(api: &OverloadAPI) -> Value {
     meta
 }
 
-/// `GET /api/tiles` payload of the embedded web map (batch window, max 64x64 chunks).
-pub(crate) fn web_tiles_json(
+fn load_tiles_window(
     api: &OverloadAPI,
     dim: &str,
     min_cx: i32,
     max_cx: i32,
     min_cz: i32,
     max_cz: i32,
-) -> Result<Value, String> {
-    if !is_enabled() {
-        return Err("map is disabled".into());
-    }
+) -> Result<Vec<MapTileRow>, String> {
     let width = i64::from(max_cx) - i64::from(min_cx) + 1;
     let height = i64::from(max_cz) - i64::from(min_cz) + 1;
     if width <= 0 || height <= 0 {
@@ -1569,9 +1685,25 @@ pub(crate) fn web_tiles_json(
     }
     let limit = (width * height).clamp(1, 4096) as u32;
     let db = api.storage().map_err(|error| error.to_string())?;
-    let rows = db
-        .map_tiles_in_window(dim, min_cx, max_cx, min_cz, max_cz, limit)
-        .map_err(|error| error.to_string())?;
+    db.map_tiles_in_window(dim, min_cx, max_cx, min_cz, max_cz, limit)
+        .map_err(|error| error.to_string())
+}
+
+/// `GET /api/tiles` JSON payload of the embedded web map (batch window, max 64x64 chunks)
+/// together with a window-specific ETag.
+pub(crate) fn web_tiles_json(
+    api: &OverloadAPI,
+    dim: &str,
+    min_cx: i32,
+    max_cx: i32,
+    min_cz: i32,
+    max_cz: i32,
+) -> Result<(Value, String), String> {
+    if !is_enabled() {
+        return Err("map is disabled".into());
+    }
+    let rows = load_tiles_window(api, dim, min_cx, max_cx, min_cz, max_cz)?;
+    let etag = tiles_window_etag(dim, &rows);
     let tiles: Vec<Value> = rows
         .iter()
         .map(|tile| {
@@ -1585,7 +1717,7 @@ pub(crate) fn web_tiles_json(
             })
         })
         .collect();
-    Ok(json!({
+    let payload = json!({
         "dim": dim,
         "window": {
             "min_cx": min_cx,
@@ -1597,5 +1729,23 @@ pub(crate) fn web_tiles_json(
         "size": 16,
         "format": "rgba8_x_fastest+height_i16",
         "tiles": tiles
-    }))
+    });
+    Ok((payload, etag))
+}
+
+/// `GET /api/tiles?format=bin` compact binary payload + window-specific ETag.
+pub(crate) fn web_tiles_binary(
+    api: &OverloadAPI,
+    dim: &str,
+    min_cx: i32,
+    max_cx: i32,
+    min_cz: i32,
+    max_cz: i32,
+) -> Result<(Vec<u8>, String), String> {
+    if !is_enabled() {
+        return Err("map is disabled".into());
+    }
+    let rows = load_tiles_window(api, dim, min_cx, max_cx, min_cz, max_cz)?;
+    let etag = tiles_window_etag(dim, &rows);
+    Ok((encode_tiles_binary(&rows), etag))
 }

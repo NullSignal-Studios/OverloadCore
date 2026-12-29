@@ -3,6 +3,22 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.1.35] - 2026-12-29
+
+Point fix: centered map backfill, single backend hillshade, window ETag and binary tiles.
+
+### Added
+
+- Map backfill now walks chunks from `(0, 0)` outwards by distance, so spawn renders first.
+- `/api/tiles?format=bin` compact binary payload (`OVMT`, 1040 bytes/tile, no heights).
+- Window-specific ETag for `/api/tiles` (based on tile `cx,cz,version,updated_at`), so `304 Not Modified` works while unrelated tiles change.
+
+### Changed
+
+- Removed client-side hillshade from `decodeTile()`; relief is computed only on the backend.
+- `refreshLoop` revalidates the current viewport window with `If-None-Match` instead of clearing the cache on global revision changes.
+- Web client uses binary tile loading with single-flight request guard.
+
 ## [1.1.3] - 2026-12-29
 
 Patch release: improved map hillshade/water visuals and optimized web map rendering.

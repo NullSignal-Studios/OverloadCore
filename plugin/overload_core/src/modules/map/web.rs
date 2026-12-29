@@ -23,7 +23,7 @@ use crate::{
     core::config::MapWebConfig,
 };
 
-use super::{api_overlays_json, normalize_map_dim, web_meta_json, web_tiles_json};
+use super::{api_overlays_json, normalize_map_dim, web_meta_json, web_tiles_binary, web_tiles_json};
 
 const INDEX_HTML: &str = include_str!("web_index.html");
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -332,33 +332,62 @@ fn tiles_response(api: &OverloadAPI, query: &HashMap<String, String>, headers: &
             }),
         );
     }
-    match web_tiles_json(api, &dim, min_cx, max_cx, min_cz, max_cz) {
-        Ok(payload) => {
-            // Compute ETag from world revision.
-            let revision = api.storage().ok().and_then(|db| db.map_tiles_revision().ok());
-            let etag = revision.map(|(count, version_sum)| format!("\"{}:{}\"", count, version_sum));
-            // Check If-None-Match for 304.
-            if let Some(client_etag) = headers.get("if-none-match") {
-                if let Some(ref server_etag) = etag {
-                    if client_etag == server_etag {
-                        return WebResponse {
-                            status: 304,
-                            content_type: "application/json; charset=utf-8",
-                            body: Vec::new(),
-                            html: false,
-                            etag: etag.clone(),
-                            cache_control: Some("public, max-age=30".into()),
-                        };
-                    }
+    let format = query_value(query, "format").unwrap_or("json").to_ascii_lowercase();
+    if format == "bin" || format == "binary" {
+        return match web_tiles_binary(api, &dim, min_cx, max_cx, min_cz, max_cz) {
+            Ok((body, tag)) => {
+                let etag = format!("\"{tag}\"");
+                if etag_matches(headers.get("if-none-match"), &tag) {
+                    return WebResponse {
+                        status: 304,
+                        content_type: "application/octet-stream",
+                        body: Vec::new(),
+                        html: false,
+                        etag: Some(etag),
+                        cache_control: Some("public, max-age=30".into()),
+                    };
+                }
+                WebResponse {
+                    status: 200,
+                    content_type: "application/octet-stream",
+                    body,
+                    html: false,
+                    etag: Some(etag),
+                    cache_control: Some("public, max-age=30".into()),
                 }
             }
+            Err(message) => json_response(503, json!({ "error": message })),
+        };
+    }
+    match web_tiles_json(api, &dim, min_cx, max_cx, min_cz, max_cz) {
+        Ok((payload, tag)) => {
+            let etag = format!("\"{tag}\"");
+            if etag_matches(headers.get("if-none-match"), &tag) {
+                return WebResponse {
+                    status: 304,
+                    content_type: "application/json; charset=utf-8",
+                    body: Vec::new(),
+                    html: false,
+                    etag: Some(etag),
+                    cache_control: Some("public, max-age=30".into()),
+                };
+            }
             let mut resp = json_response(200, payload);
-            resp.etag = etag;
+            resp.etag = Some(etag);
             resp.cache_control = Some("public, max-age=30".into());
             resp
         }
         Err(message) => json_response(503, json!({ "error": message })),
     }
+}
+
+fn etag_matches(header: Option<&String>, etag: &str) -> bool {
+    let Some(header) = header else { return false; };
+    header.split(',').any(|part| {
+        let value = part.trim();
+        let value = value.strip_prefix("W/").unwrap_or(value).trim();
+        value.trim_matches('"') == etag
+    })
 }
 
 fn parse_i32_query(query: &HashMap<String, String>, key: &str) -> Result<i32, WebResponse> {
