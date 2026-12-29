@@ -247,6 +247,10 @@ Catalog schema in `shop.toml`: `[[categories]]` with `id`, `title`, `icon`, `ite
 | `rate_limit_enabled` | `true` | Enable per-token rate limits |
 | `audit_enabled` | `true` | Write ai_api audit records |
 
+Notes:
+- Tokens are stored in plaintext in `config.toml` (masked only on read); keep file permissions strict.
+- Runtime revoke/rotate is in-memory only and resets on restart (persist via config for durability).
+
 ### `[updates]` (v1.0.1)
 
 | Key | Default | Notes |

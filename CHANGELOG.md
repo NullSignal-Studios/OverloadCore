@@ -3,7 +3,7 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
-## [1.3.0] - Unreleased
+## [1.3.0] - 2026-12-29
 
 ### Added
 
