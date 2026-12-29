@@ -43,30 +43,139 @@ const STANDARD_DIMENSIONS: [&str; 3] = [
 ];
 const MAX_DIRTY_QUEUE: usize = 4096;
 
-/// Compute hillshade factor from height differences with 4 neighbours.
-/// Returns a factor in [0.72, 1.22]. Pure function for testing.
+/// Compute hillshade factor from central-difference slope with 4 neighbours (N/S/E/W).
+/// Uses slope magnitude plus a NW-light directional term, so opposite slopes never cancel
+/// out to a flat value. 1-3 block differences give a readable ~8-17% modulation.
+/// Returns a factor in [0.78, 1.18]. Pure function for testing.
 pub fn hillshade_factor(_height: i32, north: i32, south: i32, west: i32, east: i32) -> f32 {
-    let dx = (east - west) as f32;
-    let dz = (south - north) as f32;
-    let slope = (dx * dx + dz * dz).sqrt();
-    let aspect = dx + dz;
-    let factor = if aspect > 0.5 {
-        1.0 + (slope / 40.0).min(0.12)
-    } else if aspect < -0.5 {
-        1.0 - (slope / 40.0).min(0.15)
-    } else {
-        1.0 - (slope / 80.0).min(0.05)
-    };
-    factor.clamp(0.80, 1.15)
-}
-
-/// Compute water depth brightness factor. Shallow = lighter, deep = darker.
-/// depth of 0 or negative returns 1.0 (no adjustment).
-pub fn water_depth_factor(depth: i32) -> f32 {
-    if depth <= 0 {
+    // Central-difference gradient in blocks per block.
+    let gx = (east - west) as f32 * 0.5;
+    let gz = (south - north) as f32 * 0.5;
+    let slope = (gx * gx + gz * gz).sqrt();
+    if slope < 0.01 {
         return 1.0;
     }
-    (1.0 - (depth as f32 / 16.0).min(1.0) * 0.25).max(0.75)
+    // Projection of the slope onto the NW light direction (-1..1), normalized; combined with
+    // slope magnitude so perpendicular slopes still get a subtle shading instead of flat.
+    let dir = ((gx + gz) / (slope * std::f32::consts::SQRT_2)).clamp(-1.0, 1.0);
+    let mag = (slope / 5.0).min(0.20);
+    (1.0 + mag * (0.70 * dir + 0.12)).clamp(0.78, 1.18)
+}
+
+/// Depth-dependent water colour: shallow water lighter and clearer, deep water darker and
+/// more saturated blue (avoids pale lavender wash). depth <= 0 returns the colour unchanged.
+pub fn water_color(rgba: [u8; 4], depth: i32) -> [u8; 4] {
+    if depth <= 0 {
+        return rgba;
+    }
+    let t = ((depth.clamp(1, 16) - 1) as f32 / 15.0).clamp(0.0, 1.0);
+    let bright = 1.08 - 0.46 * t; // 1.08 shallow -> 0.62 deep
+    let r_factor = (0.96 - 0.26 * t) * bright;
+    let g_factor = (0.98 - 0.14 * t) * bright;
+    let b_factor = bright;
+    [
+        (f32::from(rgba[0]) * r_factor).round().clamp(0.0, 255.0) as u8,
+        (f32::from(rgba[1]) * g_factor).round().clamp(0.0, 255.0) as u8,
+        (f32::from(rgba[2]) * b_factor).round().clamp(0.0, 255.0) as u8,
+        rgba[3],
+    ]
+}
+
+/// Coastline accent factor: land pixels next to water are slightly darkened, shallow water
+/// pixels next to land are slightly brightened, so the shoreline reads at a glance.
+pub fn coastline_accent(is_water: bool, depth: i32, adjacent_water: bool, adjacent_land: bool) -> f32 {
+    if is_water {
+        if adjacent_land && depth <= 3 {
+            1.06
+        } else {
+            1.0
+        }
+    } else if adjacent_water {
+        0.86
+    } else {
+        1.0
+    }
+}
+
+/// Edge heights of the 4 neighbouring chunks, cached from rendered tiles for seamless shading.
+#[derive(Clone, Copy, Default)]
+struct NeighborEdges {
+    /// x=15 column of chunk (cx-1, cz), indexed by z.
+    west: Option<[i16; 16]>,
+    /// x=0 column of chunk (cx+1, cz), indexed by z.
+    east: Option<[i16; 16]>,
+    /// z=15 row of chunk (cx, cz-1), indexed by x.
+    north: Option<[i16; 16]>,
+    /// z=0 row of chunk (cx, cz+1), indexed by x.
+    south: Option<[i16; 16]>,
+}
+
+fn edge_column(heights: &[i16], x: usize) -> Option<[i16; 16]> {
+    if heights.len() < 256 || x >= 16 {
+        return None;
+    }
+    let mut out = [0i16; 16];
+    for (z, slot) in out.iter_mut().enumerate() {
+        *slot = heights[x + z * 16];
+    }
+    Some(out)
+}
+
+fn edge_row(heights: &[i16], z: usize) -> Option<[i16; 16]> {
+    if heights.len() < 256 || z >= 16 {
+        return None;
+    }
+    let mut out = [0i16; 16];
+    out.copy_from_slice(&heights[z * 16..z * 16 + 16]);
+    Some(out)
+}
+
+fn load_neighbor_edges(api: &OverloadAPI, dim: &str, cx: i32, cz: i32) -> NeighborEdges {
+    let Ok(db) = api.storage() else {
+        return NeighborEdges::default();
+    };
+    let read = |ncx: i32, ncz: i32| -> Option<Vec<i16>> {
+        db.map_tile(dim, ncx, ncz).ok().flatten().map(|tile| tile.heights)
+    };
+    NeighborEdges {
+        west: read(cx - 1, cz).and_then(|h| edge_column(&h, 15)),
+        east: read(cx + 1, cz).and_then(|h| edge_column(&h, 0)),
+        north: read(cx, cz - 1).and_then(|h| edge_row(&h, 15)),
+        south: read(cx, cz + 1).and_then(|h| edge_row(&h, 0)),
+    }
+}
+
+/// Resolves N/S/E/W neighbour heights for `(x, z)` inside a 16x16 tile, using adjacent-tile
+/// edges at chunk borders and falling back to the tile's own edge height when a neighbour
+/// chunk has not been rendered yet (no seam highlight).
+fn neighbor_heights_at(
+    heights: &[i16],
+    edges: &NeighborEdges,
+    x: i32,
+    z: i32,
+) -> (i32, i32, i32, i32) {
+    let self_h = heights[(x + z * 16) as usize];
+    let north = if z > 0 {
+        i32::from(heights[(x + (z - 1) * 16) as usize])
+    } else {
+        i32::from(edges.north.map(|e| e[x as usize]).unwrap_or(self_h))
+    };
+    let south = if z < 15 {
+        i32::from(heights[(x + (z + 1) * 16) as usize])
+    } else {
+        i32::from(edges.south.map(|e| e[x as usize]).unwrap_or(self_h))
+    };
+    let west = if x > 0 {
+        i32::from(heights[((x - 1) + z * 16) as usize])
+    } else {
+        i32::from(edges.west.map(|e| e[z as usize]).unwrap_or(self_h))
+    };
+    let east = if x < 15 {
+        i32::from(heights[(x + 1 + z * 16) as usize])
+    } else {
+        i32::from(edges.east.map(|e| e[z as usize]).unwrap_or(self_h))
+    };
+    (north, south, west, east)
 }
 
 /// Builds backfill chunk positions for `radius`, ordered from the centre `(0, 0)` outwards
@@ -355,6 +464,7 @@ pub fn sync_essential_overlays(api: &OverloadAPI) {
 /// never forced to load.
 fn render_chunk(
     host: &mut dyn ServerHost,
+    api: &OverloadAPI,
     dim: &str,
     cx: i32,
     cz: i32,
@@ -452,24 +562,56 @@ fn render_chunk(
                     0.98f32
                 } else if name.contains("snow") {
                     1.02f32
+                } else if name.contains("ice") {
+                    // Tone down pale lavender ice so frozen terrain keeps readable contrast.
+                    0.92f32
                 } else {
                     1.0f32
                 };
                 for c in 0..3usize {
                     rgba[c] = (f32::from(rgba[c]) * brightness).round().clamp(0.0, 255.0) as u8;
                 }
-                // Water depth gradient: shallow = lighter, deep = darker.
+                // Depth-dependent water colour (lighter shallows, darker saturated depths).
                 if water_depth[idx] > 0 {
-                    let factor = water_depth_factor(water_depth[idx]);
-                    for c in 0..3usize {
-                        rgba[c] = (f32::from(rgba[c]) * factor).round().clamp(0.0, 255.0) as u8;
-                    }
+                    rgba = water_color(rgba, water_depth[idx]);
                 }
                 colors[idx * 4..idx * 4 + 4].copy_from_slice(&rgba);
             }
         }
     }
-    // Stronger hillshade: use all 4 neighbours (N/S/E/W) for relief.
+    // Coastline accent: darken land next to water, brighten shallow water next to land.
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let idx = (x + z * 16) as usize;
+            if colors[idx * 4 + 3] == 0 {
+                continue;
+            }
+            let is_water = water_depth[idx] > 0;
+            let mut adjacent_water = false;
+            let mut adjacent_land = false;
+            for (nx, nz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+                if nx < 0 || nx > 15 || nz < 0 || nz > 15 {
+                    continue;
+                }
+                let n_water = water_depth[(nx + nz * 16) as usize] > 0;
+                if n_water {
+                    adjacent_water = true;
+                } else {
+                    adjacent_land = true;
+                }
+            }
+            let factor = coastline_accent(is_water, water_depth[idx], adjacent_water, adjacent_land);
+            if (factor - 1.0).abs() > f32::EPSILON {
+                for channel in 0..3 {
+                    let value = (f32::from(colors[idx * 4 + channel]) * factor).round().clamp(0.0, 255.0);
+                    colors[idx * 4 + channel] = value as u8;
+                }
+            }
+        }
+    }
+    // Hillshade with seamless chunk borders: neighbour heights at the edges come from the
+    // adjacent rendered tiles (fallback to own edge height when a neighbour is not rendered).
+    let edges = load_neighbor_edges(api, dim, cx, cz);
     for z in 0..16i32 {
         for x in 0..16i32 {
             let idx = (x + z * 16) as usize;
@@ -477,27 +619,7 @@ fn render_chunk(
                 continue;
             }
             let height = i32::from(heights[idx]);
-            let north = if z > 0 {
-                i32::from(heights[(x + (z - 1) * 16) as usize])
-            } else {
-                height
-            };
-            let south = if z < 15 {
-                i32::from(heights[(x + (z + 1) * 16) as usize])
-            } else {
-                height
-            };
-            let west = if x > 0 {
-                i32::from(heights[((x - 1) + z * 16) as usize])
-            } else {
-                height
-            };
-            let east = if x < 15 {
-                i32::from(heights[(x + 1 + z * 16) as usize])
-            } else {
-                height
-            };
-            // Slope magnitude from all 4 neighbours.
+            let (north, south, west, east) = neighbor_heights_at(&heights, &edges, x, z);
             let factor = hillshade_factor(height, north, south, west, east);
             if (factor - 1.0).abs() > f32::EPSILON {
                 for channel in 0..3 {
@@ -530,7 +652,7 @@ fn render_pass(host: &mut dyn ServerHost, api: &OverloadAPI) {
         return;
     };
     for (dim, cx, cz) in jobs {
-        let Some((colors, heights)) = render_chunk(host, &dim, cx, cz) else {
+        let Some((colors, heights)) = render_chunk(host, api, &dim, cx, cz) else {
             continue;
         };
         if let Err(error) = db.map_upsert_tile(&dim, cx, cz, &colors, &heights) {
@@ -1180,7 +1302,7 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
             if let Some(chunk) = chunk {
                 let _ = chunk.set_forced(host, false);
             }
-            if let Some((colors, heights)) = render_chunk(host, &task.dim, cx, cz) {
+            if let Some((colors, heights)) = render_chunk(host, api, &task.dim, cx, cz) {
                 let _ = db.map_upsert_tile(&task.dim, cx, cz, &colors, &heights);
                 task.loaded += 1;
                 task.rendered += 1;
@@ -1444,9 +1566,9 @@ mod tests {
 
     #[test]
     fn hillshade_factor_clamped() {
-        // Extreme height difference should be clamped.
+        // Extreme height difference should stay within the readable range.
         let f = hillshade_factor(0, 100, -100, 100, -100);
-        assert!(f >= 0.72 && f <= 1.22, "clamped range, got {}", f);
+        assert!(f >= 0.78 && f <= 1.18, "clamped range, got {}", f);
     }
 
     #[test]
@@ -1459,23 +1581,86 @@ mod tests {
     }
 
     #[test]
-    fn water_depth_factor_zero() {
-        assert_eq!(water_depth_factor(0), 1.0);
-        assert_eq!(water_depth_factor(-1), 1.0);
+    fn hillshade_factor_readable_for_small_slopes() {
+        // 1 block per block lit slope (west lower, east higher) -> noticeably brighter.
+        let lit = hillshade_factor(10, 10, 10, 9, 11);
+        assert!(lit > 1.05 && lit <= 1.18, "lit slope should brighten, got {}", lit);
+        // Opposite (shaded) slope -> noticeably darker.
+        let shaded = hillshade_factor(10, 10, 10, 11, 9);
+        assert!(shaded < 0.95 && shaded >= 0.78, "shaded slope should darken, got {}", shaded);
+        // Perpendicular slope (gx=1, gz=-1): must not cancel back to flat 1.0.
+        let perp = hillshade_factor(10, 11, 9, 9, 11);
+        assert!(perp > 1.01 && perp < 1.08, "perpendicular slope must not cancel, got {}", perp);
     }
 
     #[test]
-    fn water_depth_factor_shallow() {
-        let f = water_depth_factor(1);
-        assert!(f > 0.9, "shallow should be light, got {}", f);
+    fn chunk_boundary_neighbors_come_from_adjacent_tiles_with_fallback() {
+        let mut heights = vec![0i16; 256];
+        for z in 0..16 {
+            for x in 0..16 {
+                heights[(x + z * 16) as usize] = (z * 16 + x) as i16;
+            }
+        }
+        let edges = NeighborEdges {
+            north: Some([100; 16]),
+            south: Some([200; 16]),
+            west: Some([300; 16]),
+            east: Some([400; 16]),
+        };
+        let (north, south, west, east) = neighbor_heights_at(&heights, &edges, 0, 0);
+        assert_eq!(north, 100, "north border takes height from north neighbour tile");
+        assert_eq!(west, 300, "west border takes height from west neighbour tile");
+        assert_eq!(south, i32::from(heights[16]), "south inside the same tile");
+        assert_eq!(east, i32::from(heights[1]), "east inside the same tile");
+        // Fallback: unrendered neighbour -> own edge height, no seam highlight.
+        let (north_fb, _, _, _) = neighbor_heights_at(&heights, &NeighborEdges::default(), 0, 0);
+        assert_eq!(north_fb, i32::from(heights[0]));
+        // Corner cell 15,15 picks east/south edges of adjacent tiles.
+        let (_, south2, _, east2) = neighbor_heights_at(&heights, &edges, 15, 15);
+        assert_eq!(south2, 200);
+        assert_eq!(east2, 400);
+        // Edge extraction helpers.
+        assert_eq!(edge_column(&heights, 15).unwrap()[3], heights[15 + 3 * 16]);
+        assert_eq!(edge_row(&heights, 15).unwrap()[7], heights[7 + 15 * 16]);
+        assert!(edge_column(&heights, 16).is_none());
+        assert!(edge_row(&[0i16; 10], 0).is_none());
     }
 
     #[test]
-    fn water_depth_factor_deep() {
-        let f = water_depth_factor(16);
-        assert!(f <= 0.76, "deep should be dark, got {}", f);
-        let f2 = water_depth_factor(32);
-        assert_eq!(f, f2, "should clamp at 16");
+    fn water_color_zero_depth_is_unchanged() {
+        let base = [179, 179, 255, 255];
+        assert_eq!(water_color(base, 0), base);
+        assert_eq!(water_color(base, -3), base);
+    }
+
+    #[test]
+    fn water_color_gradient_gets_darker_and_more_saturated() {
+        let base = [179, 179, 255, 255];
+        let shallow = water_color(base, 1);
+        let mid = water_color(base, 8);
+        let deep = water_color(base, 16);
+        let lum = |c: [u8; 4]| i32::from(c[0]) + i32::from(c[1]) + i32::from(c[2]);
+        assert!(lum(shallow) > lum(base), "shallow should be lighter, got {:?}", shallow);
+        assert!(lum(shallow) > lum(mid) && lum(mid) > lum(deep), "gradient must be monotonic");
+        assert!(lum(deep) < lum(base), "deep should be darker, got {:?}", deep);
+        assert!(deep[0] < 120 && deep[2] < 200, "deep water should be saturated blue, got {:?}", deep);
+        let sat = |c: [u8; 4]| {
+            let max = c[0].max(c[1]).max(c[2]) as f32;
+            let min = c[0].min(c[1]).min(c[2]) as f32;
+            (max - min) / max.max(1.0)
+        };
+        assert!(sat(deep) > sat(base), "deep water must be more saturated");
+        // Depth clamps at 16.
+        assert_eq!(water_color(base, 32), deep);
+    }
+
+    #[test]
+    fn coastline_accent_marks_land_and_shallow_water_edges() {
+        assert!(coastline_accent(false, 0, true, false) < 1.0, "land next to water is darkened");
+        assert_eq!(coastline_accent(false, 0, false, false), 1.0);
+        assert!(coastline_accent(true, 2, false, true) > 1.0, "shallow water next to land is brightened");
+        assert_eq!(coastline_accent(true, 10, false, true), 1.0, "deep water not accented");
+        assert_eq!(coastline_accent(true, 2, false, false), 1.0);
     }
 
     #[test]
