@@ -18,6 +18,7 @@ Point fix: centered map backfill, single backend hillshade, window ETag and bina
 - Removed client-side hillshade from `decodeTile()`; relief is computed only on the backend.
 - `refreshLoop` revalidates the current viewport window with `If-None-Match` instead of clearing the cache on global revision changes.
 - Web client uses binary tile loading with single-flight request guard.
+- Low-zoom map LOD: below 0.5x the visible tiles are precomposited into one downscaled canvas and drawn with a single `drawImage` per frame.
 
 ## [1.1.3] - 2026-12-29
 

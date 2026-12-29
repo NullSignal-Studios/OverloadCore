@@ -548,6 +548,9 @@ mod tests {
         let html = String::from_utf8(index.body).unwrap();
         assert!(html.contains("<canvas id=\"map\""));
         assert!(html.contains("/api/tiles"));
+        assert!(html.contains("format=bin"));
+        assert!(html.contains("applyBinaryTiles"));
+        assert!(html.contains("drawLodTiles"));
         assert!(!html.contains("http://") && !html.contains("https://"));
 
         assert_eq!(route("GET", "/api/v1/config", &empty).status, 404);
