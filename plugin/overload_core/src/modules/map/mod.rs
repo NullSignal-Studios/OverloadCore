@@ -5,7 +5,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    sync::{LazyLock, Mutex, MutexGuard},
+    sync::{
+        LazyLock, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -239,6 +242,104 @@ pub fn material_palette(name: &str, rgba: [u8; 4]) -> [u8; 4] {
     ]
 }
 
+/// Explicit base colours for blocks whose Horizon `map_color` is `None` (color_id == 0).
+/// These used to fall through to the neutral grey `[128, 128, 128, 255]` fallback, which
+/// washed out snow, ice, leaves, dirt, sand, gravel, terracotta, stone variants, etc.
+/// Names are matched case-insensitively as substrings, most specific first.
+pub fn named_block_color(name: &str) -> Option<[u8; 4]> {
+    let n = name.to_ascii_lowercase();
+    if n.is_empty() {
+        return None;
+    }
+    // Snow & ice family (most specific first).
+    if n.contains("powder_snow") { return Some([230, 235, 245, 255]); }
+    if n.contains("blue_ice") { return Some([100, 150, 210, 255]); }
+    if n.contains("packed_ice") { return Some([120, 170, 220, 255]); }
+    if n.contains("frosted_ice") { return Some([160, 200, 235, 255]); }
+    if n.contains("ice") { return Some([140, 190, 230, 255]); }
+    if n.contains("snow_block") { return Some([240, 240, 245, 255]); }
+    if n.contains("snow") { return Some([250, 250, 250, 255]); }
+    // Leaves / vegetation.
+    if n.contains("spruce_leaves") || n.contains("spruce_leaf") { return Some([30, 50, 30, 255]); }
+    if n.contains("leaves") || n.contains("foliage") { return Some([60, 120, 40, 255]); }
+    // Dirt / soil.
+    if n.contains("podzol") { return Some([110, 80, 55, 255]); }
+    if n.contains("coarse_dirt") { return Some([100, 70, 50, 255]); }
+    if n.contains("rooted_dirt") { return Some([90, 65, 45, 255]); }
+    if n.contains("mud") { return Some([60, 50, 45, 255]); }
+    if n.contains("mycelium") { return Some([120, 100, 120, 255]); }
+    if n.contains("farmland") || n.contains("dirt_path") || n.contains("grass_path") { return Some([120, 90, 60, 255]); }
+    if n.contains("dirt") { return Some([110, 80, 55, 255]); }
+    // Sand.
+    if n.contains("red_sand") { return Some([190, 110, 60, 255]); }
+    if n.contains("sand") { return Some([230, 220, 180, 255]); }
+    // Gravel.
+    if n.contains("gravel") { return Some([130, 130, 130, 255]); }
+    // Terracotta.
+    if n.contains("terracotta") { return Some([150, 90, 70, 255]); }
+    // Stone / rock variants.
+    if n.contains("deepslate") { return Some([60, 60, 65, 255]); }
+    if n.contains("blackstone") { return Some([40, 40, 45, 255]); }
+    if n.contains("netherrack") { return Some([110, 50, 50, 255]); }
+    if n.contains("end_stone") { return Some([220, 220, 170, 255]); }
+    if n.contains("obsidian") { return Some([30, 20, 40, 255]); }
+    if n.contains("basalt") { return Some([50, 50, 55, 255]); }
+    if n.contains("andesite") { return Some([130, 130, 130, 255]); }
+    if n.contains("diorite") { return Some([200, 200, 200, 255]); }
+    if n.contains("granite") { return Some([150, 100, 90, 255]); }
+    if n.contains("tuff") { return Some([100, 100, 95, 255]); }
+    if n.contains("calcite") { return Some([230, 230, 225, 255]); }
+    if n.contains("dripstone") { return Some([130, 100, 80, 255]); }
+    if n.contains("amethyst") { return Some([140, 100, 180, 255]); }
+    if n.contains("glowstone") { return Some([240, 190, 100, 255]); }
+    if n.contains("sea_lantern") || n.contains("sea lantern") { return Some([180, 220, 220, 255]); }
+    if n.contains("prismarine") { return Some([90, 160, 140, 255]); }
+    if n.contains("dark_prismarine") { return Some([40, 90, 70, 255]); }
+    // Nether.
+    if n.contains("soul_sand") || n.contains("soul_soil") { return Some([80, 60, 50, 255]); }
+    if n.contains("nether_bricks") || n.contains("red_nether_bricks") { return Some([60, 30, 30, 255]); }
+    if n.contains("quartz") { return Some([230, 225, 220, 255]); }
+    if n.contains("purpur") { return Some([170, 120, 170, 255]); }
+    // Misc.
+    if n.contains("clay") { return Some([150, 160, 170, 255]); }
+    if n.contains("moss") { return Some([80, 120, 60, 255]); }
+    if n.contains("bricks") { return Some([120, 70, 60, 255]); }
+    None
+}
+
+/// Thread-safe tally of block names that still fall through to the neutral grey fallback,
+/// so we can see at a glance which colours are still missing. Logged once when a backfill
+/// finishes (no per-tile spam).
+static UNKNOWN_COLOR_STATS: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static UNKNOWN_COLOR_STATS_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn record_unknown_color(name: &str) {
+    let key = if name.is_empty() { "<empty>".to_owned() } else { name.to_owned() };
+    if let Ok(mut m) = UNKNOWN_COLOR_STATS.lock() {
+        *m.entry(key).or_insert(0) += 1;
+    }
+}
+
+pub fn top_unknown_colors(limit: usize) -> Vec<(String, u64)> {
+    let Ok(m) = UNKNOWN_COLOR_STATS.lock() else { return Vec::new(); };
+    let mut v: Vec<(String, u64)> = m.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.truncate(limit);
+    v
+}
+
+pub fn log_unknown_colors_once(host: &mut dyn ServerHost, api: &OverloadAPI) {
+    if UNKNOWN_COLOR_STATS_LOGGED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let top = top_unknown_colors(15);
+    if top.is_empty() {
+        return;
+    }
+    api.logger().info(host, &format!("Map unknown-color fallback (top 15): {:?}", top));
+}
+
 /// Coastline accent factor: land pixels next to water are slightly darkened, shallow water
 /// pixels next to land are slightly brightened, so the shoreline reads at a glance.
 pub fn coastline_accent(is_water: bool, depth: i32, adjacent_water: bool, adjacent_land: bool) -> f32 {
@@ -402,7 +503,7 @@ pub(crate) fn encode_tiles_binary(rows: &[MapTileRow]) -> Vec<u8> {
 
 /// Render pipeline version stored on every base and LOD tile. Bump to invalidate old renders;
 /// base tiles with `render_version < RENDER_VERSION` are re-rendered by backfill even without `force`.
-pub const RENDER_VERSION: i64 = 8;
+pub const RENDER_VERSION: i64 = 9;
 /// Maximum LOD pyramid level stored in `map_lod_tiles` (z1=2x2 chunks .. z5=32x32 chunks,
 /// i.e. 512x512 blocks per tile at z5).
 pub const MAX_LOD_LEVEL: i32 = 5;
@@ -1138,7 +1239,12 @@ fn render_chunk(
                 // being skipped all the way down to the stone/bedrock floor.
                 let unknown = color_id == 0;
                 let override_rgba = if unknown {
-                    Some([128u8, 128, 128, 255])
+                    if let Some(rgba) = named_block_color(&name) {
+                        Some(rgba)
+                    } else {
+                        record_unknown_color(&name);
+                        Some([128u8, 128, 128, 255])
+                    }
                 } else {
                     None
                 };
@@ -1173,7 +1279,12 @@ fn render_chunk(
                 let name = level.block_state(host, [wx, y, wz])
                     .and_then(|s| host.block_state_string(s))
                     .unwrap_or_default();
-                rgba = material_palette(&name, rgba);
+                // Named fallback colours are already calibrated; do not re-tint them.
+                let named_color = override_rgba.is_some()
+                    && named_block_color(&name) == override_rgba;
+                if !named_color {
+                    rgba = material_palette(&name, rgba);
+                }
                 // Biome tint for vegetation (safe fallback: no tint when biome unknown).
                 if name.contains("grass") || name.contains("leaves") || name.contains("foliage") {
                     let biome = level_biome_at(wx, wz, y);
@@ -2078,6 +2189,7 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
     }
     if task.cursor >= task.positions.len() && task.pending.is_empty() && task.pending_force.is_empty() {
         task.done = true;
+        log_unknown_colors_once(host, api);
     }
     st.backfill = Some(task);
     drop(st);
