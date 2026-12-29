@@ -41,6 +41,7 @@ pub(crate) fn runtime() -> Option<&'static OverloadRuntime> {
 fn init_runtime() -> &'static OverloadRuntime {
     RUNTIME.get_or_init(|| {
         let modules: Vec<&'static dyn OverloadModule> = vec![
+            &crate::modules::admin::ADMIN,
             &crate::modules::auth::AUTH,
             &crate::modules::perms::PERMS,
             &crate::modules::economy::ECONOMY,
@@ -48,6 +49,7 @@ fn init_runtime() -> &'static OverloadRuntime {
             &crate::modules::locale::LOCALE,
             &crate::modules::pregen::PREGEN,
             &crate::modules::protect::PROTECT,
+            &crate::modules::resourcepack::RESOURCEPACK,
             &crate::modules::chat_filter::CHAT_FILTER,
             &crate::modules::chat_translate::CHAT_TRANSLATE,
             &crate::modules::display::DISPLAY,
@@ -210,6 +212,7 @@ impl Hooks for OverloadCore {
     // --- commands ---------------------------------------------------------------------------
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        crate::modules::admin::register_commands(event);
         crate::modules::auth::register_commands(event);
         crate::modules::perms::register_commands(event);
         crate::modules::economy::register_commands(event);
@@ -217,6 +220,7 @@ impl Hooks for OverloadCore {
         crate::modules::locale::register_commands(event);
         crate::modules::pregen::register_commands(event);
         crate::modules::protect::register_commands(event);
+        crate::modules::resourcepack::register_commands(event);
         crate::modules::display::register_commands(event);
         crate::modules::menus::register_commands(event);
         crate::modules::shop::register_commands(event);
@@ -264,6 +268,10 @@ impl Hooks for OverloadCore {
         if !matches!(flow, Flow::Continue) {
             return flow;
         }
+        let flow = crate::modules::admin::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
         let flow = crate::modules::perms::run_mod_command(host, rt.api(), event);
         if !matches!(flow, Flow::Continue) {
             return flow;
@@ -277,6 +285,10 @@ impl Hooks for OverloadCore {
             return flow;
         }
         let flow = crate::modules::protect::run_mod_command(host, rt.api(), event);
+        if !matches!(flow, Flow::Continue) {
+            return flow;
+        }
+        let flow = crate::modules::resourcepack::run_mod_command(host, rt.api(), event);
         if !matches!(flow, Flow::Continue) {
             return flow;
         }

@@ -23,6 +23,8 @@ pub struct OverloadConfig {
     pub antibot: AntiBotConfig,
     pub antigrief: AntiGriefConfig,
     pub perms: PermsConfig,
+    pub admin: AdminConfig,
+    pub resourcepack: ResourcepackConfig,
     pub essentials: EssentialsConfig,
     pub protect: ProtectConfig,
     pub display: DisplayConfig,
@@ -47,6 +49,8 @@ impl Default for OverloadConfig {
             antibot: AntiBotConfig::default(),
             antigrief: AntiGriefConfig::default(),
             perms: PermsConfig::default(),
+            admin: AdminConfig::default(),
+            resourcepack: ResourcepackConfig::default(),
             essentials: EssentialsConfig::default(),
             protect: ProtectConfig::default(),
             display: DisplayConfig::default(),
@@ -333,6 +337,11 @@ pub struct AiApiConfig {
     pub max_limit: usize,
     /// Bearer tokens with granular scopes (`read`, `investigate`, `config`, `actions`).
     pub tokens: Vec<AiApiTokenConfig>,
+    /// "relaxed" or "strict".
+    pub security_mode: String,
+    pub enforce_scopes: bool,
+    pub rate_limit_enabled: bool,
+    pub audit_enabled: bool,
 }
 
 impl Default for AiApiConfig {
@@ -342,6 +351,10 @@ impl Default for AiApiConfig {
             bind: "127.0.0.1:8787".into(),
             max_limit: 200,
             tokens: Vec::new(),
+            security_mode: "strict".into(),
+            enforce_scopes: true,
+            rate_limit_enabled: true,
+            audit_enabled: true,
         }
     }
 }
@@ -352,6 +365,10 @@ pub struct AiApiTokenConfig {
     pub name: String,
     pub token: String,
     pub scopes: Vec<String>,
+    /// Revoked tokens are rejected even if present in config.
+    pub revoked: bool,
+    /// Per-token rate limit (requests per minute). 0 = use ai_api.max_limit.
+    pub rate_limit_per_minute: u64,
 }
 
 impl Default for AiApiTokenConfig {
@@ -360,9 +377,13 @@ impl Default for AiApiTokenConfig {
             name: String::new(),
             token: String::new(),
             scopes: Vec::new(),
+            revoked: false,
+            rate_limit_per_minute: 60,
         }
     }
 }
+
+
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -569,6 +590,80 @@ impl Default for PermsConfig {
         Self {
             enabled: true,
             bootstrap_admins: Vec::new(),
+        }
+    }
+}
+
+/// Admin/break-glass role configuration (v1.3.0).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Master switch for the admin module.
+    pub enabled: bool,
+    /// Explicit owner identifiers (player names or UUID strings). Owners are the only
+    /// principals that may use break-glass / unrestricted bypass. No implicit bypass.
+    pub owners: Vec<String>,
+    /// Treat the server console/RCON as an owner (default false; must be explicit).
+    pub console_owner: bool,
+    /// Break-glass TTL in seconds (0 = disabled). Only owners may activate it.
+    pub break_glass_ttl_secs: u64,
+    /// Audit log destination: "sqlite" (default) or "file".
+    pub audit_destination: String,
+    /// Audit log file path when audit_destination = "file".
+    pub audit_file: String,
+    /// Mask secrets in audit arguments (passwords, tokens, api keys).
+    pub mask_secrets: bool,
+    /// "relaxed" or "strict".
+    pub security_mode: String,
+    pub enforce_roles: bool,
+    pub require_break_glass: bool,
+    pub audit_enabled: bool,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            owners: Vec::new(),
+            console_owner: false,
+            break_glass_ttl_secs: 300,
+            audit_destination: "sqlite".into(),
+            audit_file: "admin_audit.log".into(),
+            mask_secrets: true,
+            security_mode: "strict".into(),
+            enforce_roles: true,
+            require_break_glass: true,
+            audit_enabled: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResourcepackConfig {
+    pub enabled: bool,
+    pub url: String,
+    /// Optional local path used to compute SHA-1.
+    pub local_path: String,
+    pub version: String,
+    pub required: bool,
+    pub fallback_message: String,
+    /// Optional SHA-1 override (hex, 40 chars).
+    pub sha1: String,
+    pub enforce_roles: bool,
+}
+
+impl Default for ResourcepackConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            local_path: String::new(),
+            version: "1.0.0".into(),
+            required: false,
+            fallback_message: "Resource pack failed to load; continuing without it.".into(),
+            sha1: String::new(),
+            enforce_roles: true,
         }
     }
 }

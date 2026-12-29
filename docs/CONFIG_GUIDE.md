@@ -85,6 +85,39 @@ Passwords are stored as Argon2id hashes in `auth_users`; hashes never leave the 
 | `enabled` | `true` | Seed groups/nodes |
 | `bootstrap_admins` | `[]` | Nicks granted `admin` on first enable (empty = no auto-admin) |
 
+### `[admin]` — roles and break-glass (v1.3.0)
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `true` | Master switch |
+| `owners` | `[]` | Explicit owner identifiers (names or UUIDs); only owners may use break-glass |
+| `console_owner` | `false` | Treat server console/RCON as owner (must be explicit) |
+| `break_glass_ttl_secs` | `300` | Break-glass duration (0 = disabled) |
+| `audit_destination` | `"sqlite"` | `"sqlite"` or `"file"` |
+| `audit_file` | `"admin_audit.log"` | Used when destination = `"file"` |
+| `mask_secrets` | `true` | Mask passwords/tokens/api keys in audit args |
+| `security_mode` | `"strict"` | `"relaxed"` or `"strict"` |
+| `enforce_roles` | `true` | Enforce role checks (relaxed disables) |
+| `require_break_glass` | `true` | Require break-glass for bypass |
+| `audit_enabled` | `true` | Write admin audit records |
+
+Commands: `/admin audit [limit]`, `/admin breakglass on|off`, `/admin role <player>`.
+
+### `[resourcepack]` — resource pack metadata (v1.3.0)
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch |
+| `url` | `""` | Pack download URL |
+| `local_path` | `""` | Optional path for SHA-1 computation |
+| `version` | `"1.0.0"` | Pack version/identifier |
+| `required` | `false` | If true, client must accept |
+| `fallback_message` | `"Resource pack failed to load; continuing without it."` | Shown on failure |
+| `sha1` | `""` | Optional SHA-1 override (hex, 40 chars) |
+| `enforce_roles` | `true` | Enforce role checks (relaxed disables) |
+
+Commands: `/rp status`, `/rp reload`.
+
 ### `[essentials]` — spawn, homes, warps, tpa, msg
 
 | Key | Default | Notes |
@@ -208,7 +241,15 @@ Catalog schema in `shop.toml`: `[[categories]]` with `id`, `title`, `icon`, `ite
 | `enabled` | `false` | Loopback Control Plane |
 | `bind` | `127.0.0.1:8787` | Loopback only; non-loopback rejected |
 | `max_limit` | `200` | Upper bound for `limit` in queries |
-| `tokens` | `[]` | `[[ai_api.tokens]]` with `name`, `token`, `scopes` |
+| `tokens` | `[]` | `[[ai_api.tokens]]` with `name`, `token`, `scopes`, `revoked`, `rate_limit_per_minute`. Scopes: `read`, `investigate`, `config`, `actions` (legacy) or `read:status`, `read:map`, `admin:moderate`, `admin:override`. `admin:override` must be granted explicitly. |
+| `security_mode` | `"strict"` | `"relaxed"` or `"strict"` |
+| `enforce_scopes` | `true` | Enforce scope checks (relaxed disables) |
+| `rate_limit_enabled` | `true` | Enable per-token rate limits |
+| `audit_enabled` | `true` | Write ai_api audit records |
+
+Notes:
+- Tokens are stored in plaintext in `config.toml` (masked only on read); keep file permissions strict.
+- Runtime revoke/rotate is in-memory only and resets on restart (persist via config for durability).
 
 ### `[updates]` (v1.0.1)
 

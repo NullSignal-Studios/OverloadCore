@@ -1,4 +1,4 @@
-# OverloadCore v1.0.1
+# OverloadCore v1.3.0
 
 > Русская версия: [README.ru.md](README.ru.md)
 
@@ -19,7 +19,7 @@
   веб-фреймворков и внешних JS/CSS/CDN.
 - **Python 3 stdlib** — опциональный MCP stdio-мост `tools/overload-mcp/overload_mcp.py`.
 
-## Модули (15)
+## Модули (20)
 
 Ядро содержит 15 модулей: 14 базовых модулей и `map` со встроенной веб-картой. У каждого модуля
 явный флаг `enabled` в `config.toml`; выключенный модуль не запускает фоновые потоки и не создаёт
@@ -28,6 +28,8 @@
 | Модуль | Назначение | Ключевые команды |
 | --- | --- | --- |
 | `auth` | Регистрация/вход/смена пароля, Argon2id, таймаут входа, блокировка перебора | `/register`, `/login`, `/changepass` |
+| `admin` | Роли (owner/admin/mod), явный break-glass (только owner), audit-лог с маскированием секретов | `/admin ...` |
+| `resourcepack` | Конфигурируемые метаданные ресурс-пака (URL, версия, SHA-1, required), безопасная валидация/расчёт SHA-1, fallback | `/rp status`, `/rp reload` |
 | `perms` | Группы, веса, наследование, wildcard/negative-ноды, префиксы, кэш проверок | `/perm ...` |
 | `economy` | Целые центы, атомарные переводы, форматирование валюты, опциональный progressive wealth tax | `/bal`, `/pay`, `/eco`, `/baltop` |
 | `essentials` | Спавн, дома, варпы, `/tpa`, личные сообщения, авто-маркеры карты | `/spawn`, `/home`, `/warp`, `/tpa`, `/msg` |
@@ -141,7 +143,7 @@ unit-тестами `cargo test --lib`).
 - [docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — конфиг, ленивость, шаблоны, прод/тест;
 - [docs/COMMANDS_AND_PERMS.md](docs/COMMANDS_AND_PERMS.md) — матрица команд и прав;
 - [ROADMAP.md](ROADMAP.md) — развитие карты, `admin`, Unicode-глифов, кланов/стран;
-- [CHANGELOG.md](CHANGELOG.md) — сводка изменений к `v1.0.0`;
+- [CHANGELOG.md](CHANGELOG.md) — сводка изменений к `v1.3.0`;
 - [AGENTS.md](AGENTS.md) и [LLMS.md](LLMS.md) — правила для агентов/контрибьюторов;
 - [tools/overload-mcp/README.md](tools/overload-mcp/README.md) — MCP stdio-мост.
 

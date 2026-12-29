@@ -1,4 +1,4 @@
-# OverloadCore v1.0.1
+# OverloadCore v1.3.0
 
 > Russian version: [README.ru.md](README.ru.md)
 
@@ -18,14 +18,16 @@ SQLite storage.
 - **std-only HTTP** — `ai_api` (loopback Control Plane) and the read-only web map; no external JS/CSS/CDN.
 - **Python 3 stdlib** — MCP stdio bridge `tools/overload-mcp/overload_mcp.py`.
 
-## Modules (17)
+## Modules (20)
 
-All 17 modules are registered in `init_runtime()`; each can be toggled with `enabled` in `config.toml`.
+All 20 modules are registered in `init_runtime()`; each can be toggled with `enabled` in `config.toml`.
 A disabled module starts no threads and creates no lazy files/tables.
 
 | Module | Purpose | Main commands |
 | --- | --- | --- |
 | `auth` | Registration/login/password change, Argon2id, rate limits, session gating | `/register`, `/login`, `/changepass` |
+| `admin` | Roles (owner/admin/mod), explicit break-glass bypass (owner only), audit log with secret masking | `/admin ...` |
+| `resourcepack` | Config-driven resource pack metadata (URL, version, SHA-1, required), safe SHA-1 validation/computation, fallback | `/rp status`, `/rp reload` |
 | `perms` | Groups, weights, inheritance, wildcard/negative nodes, bootstrap admins, cache | `/perm ...` |
 | `economy` | Integer cents, atomic transactions, configurable currency, optional progressive wealth tax | `/bal`, `/pay`, `/eco`, `/baltop` |
 | `essentials` | Spawn, homes, warps, `/tpa`, private messages, chat prefixes | `/spawn`, `/home`, `/warp`, `/tpa`, `/msg` |
@@ -58,10 +60,10 @@ cargo horizon-mod build      # .hmod + native lib in target/horizon-mod/
 cargo build --release
 ```
 
-On Windows the build uses the GNU toolchain Rust 1.99.1 with `gcc` from w64devkit; `cargo-horizon-mod`
-fetches the pinned SDK 26.4.1 into `.horizon/sdk/`. SHA-256 of
-`target/horizon-mod/native/<commit>/overload_core.dll` must match `test-server/engine/overload_core.dll`
-after `prepare-engine.ps1`.
+On Linux/VM the build uses Rust 1.99.1 (`x86_64-pc-windows-gnu` toolchain is used for Windows builds);
+`cargo-horizon-mod` fetches the pinned SDK 26.4.1 into `.horizon/sdk/`. Primary artifact:
+`target/horizon-mod/native/<commit>/liboverload_core.so` (Linux) or `overload_core.dll` (Windows,
+secondary).
 
 ### 2. Run locally
 
@@ -94,7 +96,7 @@ Release-safe defaults: `ai_api.enabled = false`, `tokens = []`, `bind = "127.0.0
 `chat_translate.enabled = false`, `api_key = ""`; `economy.wealth_tax.enabled = false`;
 `map.web.bind = "127.0.0.1:8088"`, `public_url = ""`; `perms.bootstrap_admins = []`.
 
-v1.0.1 additions:
+v1.3.0 additions:
 
 - `locale = "en"` — default locale for console/logs/system messages and new players (`en`/`ru`).
   Personal `/locale <code>` is stored in `player_locale` and takes priority.
@@ -113,6 +115,8 @@ v1.0.1 additions:
 
 - `ai_api` refuses non-loopback binds; missing/invalid token → `401`, missing scope → `403`;
   `chat_translate.api_key` and tokens are masked as `***` in `/config` and `/schema`.
+- `ai_api` scopes: `read:status`, `read:map`, `admin:moderate`, `admin:override` (legacy `read`/`actions`
+  compatible); `security_mode` (`relaxed`/`strict`) and flags control enforcement and rate limits.
 - The web map is strictly isolated from `ai_api`: no `/api/v1/*` (`404`), no config/economy/logs access,
   `POST/PATCH/PUT/DELETE` → `405`. Expose to LAN only by setting `map.web.bind = "0.0.0.0:8088"`
   (and `public_url` / reverse proxy) deliberately.
@@ -138,8 +142,8 @@ Full contract: [docs/API_SDK.md](docs/API_SDK.md); compilable skeleton:
 - [docs/API_SDK.md](docs/API_SDK.md) — SDK, invariants, `ai_api` and MCP;
 - [docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — configuration, lazy files, reload;
 - [docs/COMMANDS_AND_PERMS.md](docs/COMMANDS_AND_PERMS.md) — commands and permissions;
-- [ROADMAP.md](ROADMAP.md) — planned work (`admin` module, Unicode glyphs, clans/countries);
-- [CHANGELOG.md](CHANGELOG.md) — history through `v1.0.1`;
+- [ROADMAP.md](ROADMAP.md) — planned work (Unicode glyphs, clans/countries);
+- [CHANGELOG.md](CHANGELOG.md) - history through `v1.3.0`;
 - [AGENTS.md](AGENTS.md) and [LLMS.md](LLMS.md) — contributor/LLM notes;
 - [tools/overload-mcp/README.md](tools/overload-mcp/README.md) — MCP stdio bridge.
 
@@ -154,10 +158,12 @@ Full contract: [docs/API_SDK.md](docs/API_SDK.md); compilable skeleton:
   no CDN — UI is self-contained.
 - **`ai_api` is loopback-only.** Non-loopback binds are rejected; MCP bridge needs SSH tunnel or
   reverse proxy. Console command access requires an operator.
+- **Known risks:** tokens are stored in plaintext in `config.toml` (masked only on read); runtime
+  revoke/rotate is in-memory and resets on restart. Persist via config for durability.
 - **SQLite and concurrency.** All writes use `BEGIN IMMEDIATE`; avoid long-running transactions that
   block the server thread.
 - **Localization is EN/RU only.** Only `en` and `ru` catalogs ship; unknown codes fall back to `en`.
-- **Addon loading is compile-in.** There is no dynamic `.hmod` addon loader in v1.0.0; addons are
+- **Addon loading is compile-in.** There is no dynamic `.hmod` addon loader in v1.3.0; addons are
   compiled into the crate. The OverloadCore SDK follows semver; see [docs/API_SDK.md](docs/API_SDK.md).
 - **Pinned SDK.** Built only against Horizon SDK 26.4.1; newer Horizon releases need a SDK bump.
 

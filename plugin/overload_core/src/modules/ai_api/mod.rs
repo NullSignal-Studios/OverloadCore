@@ -38,6 +38,11 @@ const SCOPE_READ: &str = "read";
 const SCOPE_INVESTIGATE: &str = "investigate";
 const SCOPE_CONFIG: &str = "config";
 const SCOPE_ACTIONS: &str = "actions";
+// explicit scopes (backward-compatible with legacy scopes above)
+const SCOPE_READ_STATUS: &str = "read:status";
+const SCOPE_READ_MAP: &str = "read:map";
+const SCOPE_ADMIN_MODERATE: &str = "admin:moderate";
+const SCOPE_ADMIN_OVERRIDE: &str = "admin:override";
 const DEFAULT_QUERY_LIMIT: u32 = 50;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
@@ -51,6 +56,7 @@ enum ApiError {
     Conflict(String),
     Internal(String),
     Unavailable(String),
+    RateLimited(String),
 }
 
 impl ApiError {
@@ -64,6 +70,7 @@ impl ApiError {
             Self::Conflict(_) => 409,
             Self::Internal(_) => 500,
             Self::Unavailable(_) => 503,
+            Self::RateLimited(_) => 429,
         }
     }
 
@@ -76,7 +83,8 @@ impl ApiError {
             | Self::MethodNotAllowed(message)
             | Self::Conflict(message)
             | Self::Internal(message)
-            | Self::Unavailable(message) => message,
+            | Self::Unavailable(message)
+            | Self::RateLimited(message) => message,
         }
     }
 }
@@ -166,6 +174,20 @@ static AI_STATE: LazyLock<Mutex<ApiState>> = LazyLock::new(|| Mutex::new(ApiStat
 
 fn ai_state() -> MutexGuard<'static, ApiState> {
     AI_STATE.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+// runtime token state (revoked/rotated) and rate limits.
+#[derive(Default)]
+struct TokenRuntime {
+    revoked: std::collections::HashSet<String>,
+    rotated: std::collections::HashMap<String, String>,
+    rate: std::collections::HashMap<String, (Instant, u64)>,
+}
+
+static TOKEN_RUNTIME: LazyLock<Mutex<TokenRuntime>> = LazyLock::new(|| Mutex::new(TokenRuntime::default()));
+
+fn token_runtime() -> MutexGuard<'static, TokenRuntime> {
+    TOKEN_RUNTIME.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn queue_task(kind: TaskKind) -> Result<Value, ApiError> {
@@ -491,6 +513,40 @@ fn parse_query(raw: &str) -> HashMap<String, String> {
     query
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_backward_compat() {
+        let mut t = AiApiTokenConfig::default();
+        t.scopes = vec!["read".into()];
+        assert!(token_has_scope(&t, SCOPE_READ_STATUS));
+        assert!(token_has_scope(&t, SCOPE_READ_MAP));
+        t.scopes = vec!["actions".into()];
+        assert!(token_has_scope(&t, SCOPE_ADMIN_MODERATE));
+        t.scopes = vec!["read".into(), "actions".into()];
+        assert!(!token_has_scope(&t, SCOPE_ADMIN_OVERRIDE));
+    }
+
+    #[test]
+    fn explicit_override() {
+        let mut t = AiApiTokenConfig::default();
+        t.scopes = vec![SCOPE_ADMIN_OVERRIDE.into()];
+        assert!(token_has_scope(&t, SCOPE_ADMIN_OVERRIDE));
+    }
+
+    #[test]
+    fn rate_limit() {
+        let name = "test-token-rl-ai";
+        token_runtime().rate.remove(name);
+        for _ in 0..5 {
+            assert!(check_rate_limit(name, 5));
+        }
+        assert!(!check_rate_limit(name, 5));
+    }
+}
+
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
@@ -502,25 +558,68 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
+fn revoke_token(name: &str) {
+    let mut rt = token_runtime();
+    rt.revoked.insert(name.to_owned());
+}
+
+fn generate_token() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    hex[..32].to_owned()
+}
+
+fn rotate_token(name: &str) -> String {
+    let new = generate_token();
+    let mut rt = token_runtime();
+    rt.rotated.insert(name.to_owned(), new.clone());
+    new
+}
+
 fn find_token<'a>(config: &'a AiApiConfig, raw: &str) -> Option<&'a AiApiTokenConfig> {
     if raw.is_empty() {
         return None;
     }
+    let rt = token_runtime();
     let mut found = None;
     for token in &config.tokens {
-        if !token.token.is_empty() && constant_time_eq(token.token.as_bytes(), raw.as_bytes()) {
+        if token.revoked {
+            continue;
+        }
+        if rt.revoked.contains(&token.name) {
+            continue;
+        }
+        // rotated token overrides config token
+        let effective = rt.rotated.get(&token.name).map(|s| s.as_str()).unwrap_or(&token.token);
+        if !effective.is_empty() && constant_time_eq(effective.as_bytes(), raw.as_bytes()) {
             found = Some(token);
         }
     }
     found
 }
 
+fn token_has_scope(token: &AiApiTokenConfig, scope: &str) -> bool {
+    if token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(scope) || g.trim() == "*") {
+        return true;
+    }
+    // legacy mapping
+    match scope {
+        SCOPE_READ_STATUS | SCOPE_READ_MAP => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_READ) || g.trim().eq_ignore_ascii_case("read")),
+        SCOPE_ADMIN_MODERATE => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ACTIONS) || g.trim().eq_ignore_ascii_case("actions")),
+        SCOPE_ADMIN_OVERRIDE => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ADMIN_OVERRIDE)),
+        _ => false,
+    }
+}
+
 fn require_scope(token: &AiApiTokenConfig, scope: &str) -> Result<(), ApiError> {
-    if token
-        .scopes
-        .iter()
-        .any(|granted| granted.trim().eq_ignore_ascii_case(scope))
-    {
+    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    if cfg.security_mode.eq_ignore_ascii_case("relaxed") || !cfg.enforce_scopes {
+        return Ok(());
+    }
+    if token_has_scope(token, scope) {
         Ok(())
     } else {
         Err(ApiError::Forbidden(format!(
@@ -528,6 +627,26 @@ fn require_scope(token: &AiApiTokenConfig, scope: &str) -> Result<(), ApiError> 
             token.name
         )))
     }
+}
+
+fn check_rate_limit(token_name: &str, limit: u64) -> bool {
+    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    if cfg.security_mode.eq_ignore_ascii_case("relaxed") || !cfg.rate_limit_enabled {
+        return true;
+    }
+    let limit = if limit == 0 { 60 } else { limit };
+    let mut rt = token_runtime();
+    let now = Instant::now();
+    let entry = rt.rate.entry(token_name.to_owned()).or_insert((now, 0));
+    if now.duration_since(entry.0) >= Duration::from_secs(60) {
+        entry.0 = now;
+        entry.1 = 0;
+    }
+    if entry.1 >= limit {
+        return false;
+    }
+    entry.1 += 1;
+    true
 }
 
 fn parse_bearer(headers: &HashMap<String, String>) -> Option<String> {
@@ -576,6 +695,17 @@ fn handle_http(
     let Some(token) = find_token(&config.ai_api, &raw_token) else {
         return api_err(401, "invalid bearer token");
     };
+    let limit = if token.rate_limit_per_minute == 0 {
+        config.ai_api.max_limit as u64
+    } else {
+        token.rate_limit_per_minute
+    };
+    if !check_rate_limit(&token.name, limit) {
+        return from_result(Err(ApiError::RateLimited(format!(
+            "rate limit exceeded for token `{}`",
+            token.name
+        ))));
+    }
     let result = route_request(method, &path, &query, body, &config, token);
     from_result(result)
 }
@@ -588,6 +718,42 @@ fn route_request(
     config: &OverloadConfig,
     token: &AiApiTokenConfig,
 ) -> Result<Value, ApiError> {
+    // token rotation / revocation (requires config scope).
+    if method == "POST" {
+        if let Some(rest) = path.strip_prefix("/api/v1/tokens/") {
+            let parts: Vec<&str> = rest.split('/').collect();
+            if parts.len() == 2 {
+                require_scope(token, SCOPE_CONFIG)?;
+                let name = parts[0];
+                if name.is_empty() {
+                    return Err(ApiError::BadRequest("token name required".into()));
+                }
+                match parts[1] {
+                    "revoke" => {
+                        revoke_token(name);
+                        if let Ok(api) = runtime_api() {
+                            api.audit("admin_action", Some(&token.name), &format!(
+                                "actor={} origin=ai_api command=token_revoke target={} override=false",
+                                token.name, name
+                            ));
+                        }
+                        return Ok(json!({"revoked": name}));
+                    }
+                    "rotate" => {
+                        let new = rotate_token(name);
+                        if let Ok(api) = runtime_api() {
+                            api.audit("admin_action", Some(&token.name), &format!(
+                                "actor={} origin=ai_api command=token_rotate target={} override=false",
+                                token.name, name
+                            ));
+                        }
+                        return Ok(json!({"token": new, "note": "shown once"}));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     match (method, path) {
         ("GET", "/api/v1/schema") => {
             require_scope(token, SCOPE_READ)?;
@@ -1583,12 +1749,15 @@ fn handle_config_patch(
     }
     crate::modules::resync_command_trees_all(host, api);
     if let Ok(db) = api.storage() {
-        let keys = patch_object
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(",");
-        let _ = db.audit("ai_api_config_patch", Some(token_name), &format!("sections={keys}"));
+        let audit_enabled = current_config().map(|c| c.ai_api.audit_enabled).unwrap_or(true);
+        if audit_enabled {
+            let keys = patch_object
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = db.audit("ai_api_config_patch", Some(token_name), &format!("source=ai_api sections={keys}"));
+        }
     }
     Ok(json!({
         "ok": true,
@@ -1861,10 +2030,18 @@ fn handle_tool(
             )));
         }
     };
-    let _ = db.audit(
-        "ai_api_tool",
-        Some(token_name),
-        &format!("tool={tool} args={args}"),
-    );
+    let override_status = current_config()
+        .ok()
+        .and_then(|c| c.ai_api.tokens.iter().find(|t| t.name == token_name).cloned())
+        .map(|t| token_has_scope(&t, SCOPE_ADMIN_OVERRIDE))
+        .unwrap_or(false);
+    let audit_enabled = current_config().map(|c| c.ai_api.audit_enabled).unwrap_or(true);
+    if audit_enabled {
+        let _ = db.audit(
+            "ai_api_tool",
+            Some(token_name),
+            &format!("source=ai_api tool={tool} args={args} override={}", override_status),
+        );
+    }
     Ok(result)
 }

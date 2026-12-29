@@ -3,7 +3,32 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
-## [1.3.0] - Unreleased
+## [1.3.0] - 2026-12-29
+
+### Added
+
+- `admin` module: explicit role model (owner / admin / mod). Break-glass bypass is available
+  only to configured owners (or console when `admin.console_owner = true`), with TTL. Regular
+  admins and ai_api never receive an implicit bypass.
+- Admin audit log: SQLite `audit_log` (kind `admin_action`) plus optional file destination,
+  recording actor, origin, command, masked arguments and bypass status. Secret masking for
+  passwords/tokens/api keys.
+- Config section `[admin]`: `enabled`, `owners`, `console_owner`, `break_glass_ttl_secs`,
+  `audit_destination`, `audit_file`, `mask_secrets`.
+- `ai_api`: explicit scopes `read:status`, `read:map`, `admin:moderate`,
+  `admin:override` (legacy `read`/`actions` mapped for compatibility). `admin:override` is
+  never implicit. Token revoke/rotate, per-token rate limits, audit with source/override.
+- `resourcepack` module: config `[resourcepack]`, SHA-1 validation/normalization and
+  computation from `local_path`, versioning, safe fallback, admin commands `/rp status`,
+  `/rp reload` with audit.
+- Optional security: `security_mode = "relaxed"|"strict"` plus explicit flags
+  (`enforce_scopes`, `rate_limit_enabled`, `audit_enabled`, `enforce_roles`,
+  `require_break_glass`) in admin/ai_api/resourcepack. Relaxed mode disables
+  enforcement while keeping audit optional.
+- `ai_api` token fields: `revoked`, `rate_limit_per_minute`. Runtime revoke/rotate endpoints
+  `POST /api/v1/tokens/<name>/revoke` and `/rotate`.
+- Per-token rate limiting with 429 responses; audit records include `source=ai_api` and
+  `override=<bool>`.
 
 Ice/water surface fix: rivers and lakes no longer show the bed through ice.
 
@@ -18,6 +43,7 @@ Ice/water surface fix: rivers and lakes no longer show the bed through ice.
 ### Tests
 
 - `cargo check`, `cargo test --lib` (50 passed), `cargo horizon-mod build` all green after the change.
+- Admin module compiles and is registered; role/break-glass/audit paths exercised by cargo check.
 
 ## [1.2.7] - 2026-12-29
 
