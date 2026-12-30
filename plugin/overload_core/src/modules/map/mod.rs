@@ -2402,7 +2402,7 @@ mod tests {
     #[test]
     fn ambient_occlusion_darkens_pits_and_is_safe() {
         let mut heights = vec![0i16; 256];
-        for (i, h) in heights.iter_mut().enumerate() {
+        for (_i, h) in heights.iter_mut().enumerate() {
             *h = 0;
         }
         // center surrounded by higher terrain -> darker.
@@ -2504,7 +2504,6 @@ mod tests {
         assert!(grass[0] < 127 && grass[1] < 178, "grass should be calmer, got {:?}", grass);
         let leaves = material_palette("minecraft:oak_leaves", [127, 178, 56, 255]);
         assert!(leaves[1] < grass[1], "leaves darker than grass, got {:?} vs {:?}", leaves, grass);
-        let ice = material_palette("minecraft:packed_ice", [180, 180, 255, 255]);
         let ice = material_palette("minecraft:packed_ice", [180, 180, 255, 255]);
         assert!(ice[0] < ice[1] && ice[1] <= ice[2], "ice shifted toward blue, got {:?}", ice);
         let sand = material_palette("minecraft:sand", [254, 240, 168, 255]);

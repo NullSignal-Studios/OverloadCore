@@ -52,10 +52,10 @@ impl CoreEvent {
                 format!("dedicated={dedicated}"),
             ),
             Self::ServerStopping => ("server_stopping", None, String::new()),
-            Self::PlayerJoined { uuid, name, address } => (
+            Self::PlayerJoined { uuid, name, .. } => (
                 "player_joined",
                 Some(name.clone()),
-                format!("uuid={} address={}", uuid_hex(*uuid), address.as_deref().unwrap_or("-")),
+                format!("uuid={}", uuid_hex(*uuid)),
             ),
             Self::PlayerLeft { uuid, name } => (
                 "player_left",
@@ -112,15 +112,15 @@ impl CoreEvent {
                 name.clone(),
                 format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
             ),
-            Self::ConnectionBlocked { address, reason } => (
+            Self::ConnectionBlocked { reason, .. } => (
                 "connection_blocked",
                 None,
-                format!("address={address} reason={}", reason.as_str()),
+                format!("reason={}", reason.as_str()),
             ),
-            Self::SessionsKicked { address, count } => (
+            Self::SessionsKicked { count, .. } => (
                 "sessions_kicked",
                 None,
-                format!("address={address} count={count}"),
+                format!("count={count}"),
             ),
         })
     }
@@ -176,5 +176,38 @@ impl EventBus {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_excludes_ip_addresses() {
+        let event = CoreEvent::PlayerJoined {
+            uuid: 1,
+            name: "alice".into(),
+            address: Some("10.0.0.5".into()),
+        };
+        let (_, _, detail) = event.audit().unwrap();
+        assert!(!detail.contains("10.0.0.5"));
+        assert!(!detail.contains("address"));
+
+        let event = CoreEvent::ConnectionBlocked {
+            address: "192.168.1.1".into(),
+            reason: BlockReason::Flood,
+        };
+        let (_, _, detail) = event.audit().unwrap();
+        assert!(!detail.contains("192.168.1.1"));
+        assert!(!detail.contains("address"));
+
+        let event = CoreEvent::SessionsKicked {
+            address: "172.16.0.1".into(),
+            count: 3,
+        };
+        let (_, _, detail) = event.audit().unwrap();
+        assert!(!detail.contains("172.16.0.1"));
+        assert!(!detail.contains("address"));
     }
 }

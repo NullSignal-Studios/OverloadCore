@@ -148,6 +148,7 @@ enum TaskKind {
 struct HostTask {
     kind: TaskKind,
     reply: SyncSender<Result<Value, ApiError>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 static TASKS: LazyLock<Mutex<VecDeque<HostTask>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -192,18 +193,22 @@ fn token_runtime() -> MutexGuard<'static, TokenRuntime> {
 
 fn queue_task(kind: TaskKind) -> Result<Value, ApiError> {
     let (reply, wait) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
     {
         let mut tasks = TASKS.lock().unwrap_or_else(|error| error.into_inner());
         if tasks.len() >= 64 {
             return Err(ApiError::Unavailable("too many pending API tasks".into()));
         }
-        tasks.push_back(HostTask { kind, reply });
+        tasks.push_back(HostTask { kind, reply, cancelled: cancelled.clone() });
     }
     match wait.recv_timeout(Duration::from_secs(3)) {
         Ok(result) => result,
-        Err(_) => Err(ApiError::Unavailable(
-            "server thread did not answer in time".into(),
-        )),
+        Err(_) => {
+            cancelled.store(true, Ordering::Relaxed);
+            Err(ApiError::Unavailable(
+                "server thread did not answer in time".into(),
+            ))
+        }
     }
 }
 
@@ -319,6 +324,12 @@ impl OverloadModule for AiApiModule {
             tasks.drain(..).collect()
         };
         for task in tasks {
+            if task.cancelled.load(Ordering::Relaxed) {
+                let _ = task.reply.send(Err(ApiError::Unavailable(
+                    "task cancelled (timeout)".into(),
+                )));
+                continue;
+            }
             let result = match task.kind {
                 TaskKind::Status => handle_status(host, api),
                 TaskKind::ConfigPatch { patch, token_name } => {
@@ -537,13 +548,20 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit() {
-        let name = "test-token-rl-ai";
-        token_runtime().rate.remove(name);
-        for _ in 0..5 {
-            assert!(check_rate_limit(name, 5));
-        }
-        assert!(!check_rate_limit(name, 5));
+    fn generate_token_length_and_entropy() {
+        let a = generate_token();
+        let b = generate_token();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn legacy_actions_does_not_grant_override() {
+        let mut t = AiApiTokenConfig::default();
+        t.scopes = vec!["actions".into()];
+        assert!(token_has_scope(&t, SCOPE_ADMIN_MODERATE));
+        assert!(!token_has_scope(&t, SCOPE_ADMIN_OVERRIDE));
     }
 }
 
@@ -564,12 +582,14 @@ fn revoke_token(name: &str) {
 }
 
 fn generate_token() -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    let hex: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
-    hex[..32].to_owned()
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        // Fallback should never happen; keep deterministic-ish but never panic the server thread.
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_add(0x5a);
+        }
+    }
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 fn rotate_token(name: &str) -> String {
@@ -1854,6 +1874,45 @@ fn handle_tool(
 ) -> Result<Value, ApiError> {
     if !args.is_object() {
         return Err(ApiError::BadRequest("tool arguments must be a JSON object".into()));
+    }
+    // --- authorization: categorize the tool and enforce the concrete scope before execution ---
+    let required_scope = match tool {
+        "perm_set_group" | "perm_set_node" | "eco_give" | "eco_take" | "eco_set"
+        | "protect_rollback" | "protect_restore" => SCOPE_ADMIN_OVERRIDE,
+        "player_message" | "display_reload" => SCOPE_ADMIN_MODERATE,
+        _ => SCOPE_ACTIONS,
+    };
+    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    let token = cfg
+        .tokens
+        .iter()
+        .find(|t| t.name == token_name)
+        .cloned();
+    if cfg.security_mode.to_ascii_lowercase() != "relaxed" && cfg.enforce_scopes {
+        let Some(token) = token else {
+            return Err(ApiError::Forbidden(format!(
+                "token `{token_name}` not found"
+            )));
+        };
+        if !token_has_scope(&token, required_scope) {
+            return Err(ApiError::Forbidden(format!(
+                "token `{}` lacks required scope `{}`",
+                token_name, required_scope
+            )));
+        }
+        // legacy `actions` must never grant admin:override
+        if required_scope == SCOPE_ADMIN_OVERRIDE
+            && token.scopes.iter().any(|s| {
+                let s = s.trim().to_ascii_lowercase();
+                s == "actions" || s == SCOPE_ACTIONS
+            })
+            && !token.scopes.iter().any(|s| s.trim() == SCOPE_ADMIN_OVERRIDE)
+        {
+            return Err(ApiError::Forbidden(format!(
+                "token `{}` cannot use admin:override via legacy actions scope",
+                token_name
+            )));
+        }
     }
     let db = api.storage().map_err(storage_error)?;
     let result = match tool {

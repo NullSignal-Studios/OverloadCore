@@ -31,8 +31,26 @@ class ApiError(Exception):
         self.body = body
 
 
+import urllib.parse
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_loopback(host):
+    return host in LOOPBACK_HOSTS
+
+
 def api_base():
-    return os.environ.get("OVERLOAD_API_URL", DEFAULT_URL).rstrip("/")
+    raw = os.environ.get("OVERLOAD_API_URL", DEFAULT_URL).rstrip("/")
+    parsed = urllib.parse.urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    scheme = (parsed.scheme or "").lower()
+    if host and host not in LOOPBACK_HOSTS and scheme != "https":
+        raise ApiError(0, {
+            "error": "remote OVERLOAD_API_URL must use HTTPS (refusing to send Bearer token over plain HTTP)"
+        })
+    return raw
 
 
 def api_token():
