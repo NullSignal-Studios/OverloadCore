@@ -143,7 +143,7 @@ Entry point is the native `.hmod` package in `plugin/overload_core/`. The regist
   `OVERLOAD_API_URL`, `OVERLOAD_API_TOKEN`), no external dependencies.
 - `test-server/` — local runner for Horizon Server 26.4.1 (`bind = ""`, port 25565 for loopback and LAN).
 - `docs/API_SDK.md`, `docs/CONFIG_GUIDE.md`, `docs/COMMANDS_AND_PERMS.md`, `docs/templates/`,
-  `README.md`, `LLMS.md`, `ROADMAP.md`, `CHANGELOG.md` - release documentation v1.3.0.
+  `README.md`, `LLMS.md`, `ROADMAP.md`, `CHANGELOG.md` - release documentation v1.4.0.
 - Horizon itself prepends `[mod_id] ` to `console_log`; `Logger` must not add the prefix again.
 
 ## Build on Windows

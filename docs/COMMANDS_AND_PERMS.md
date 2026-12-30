@@ -156,7 +156,19 @@ missing scope → `403`. The web map (`map.web`) has no auth: only `GET`/`HEAD` 
 - /map backfill status|pause|resume|cancel - control and inspect progress.
 - [map.backfill]: batch_size, min_tps_threshold, pause_if_players_online.
 
-## Admin module (v1.3.0)
+## Admin module (v1.4.0)
+
+Existing break-glass and audit commands plus new sudo/step-up commands:
+
+- `/admin breakglass on|off`, `/admin audit [limit]`, `/admin role <player>`.
+- `/admin sudo set <password>` — set the separate admin sudo password (owner/console only).
+- `/admin sudo <password|totp>` / `/admin unlock <password>` — open a temporary sudo session.
+- `/admin lock` — clear the active sudo session.
+- `/admin sudo totp setup|<code>` — TOTP setup / verify.
+
+Critical commands (`/perm`, `/eco`, `/co rollback`, `/admin breakglass`, `/rp reload`) require
+an active sudo session when `[security] require_admin_sudo = true`. All sudo input is masked
+in audit logs.
 
 | Command | Permission | Notes |
 | --- | --- | --- |
@@ -165,7 +177,7 @@ missing scope → `403`. The web map (`map.web`) has no auth: only `GET`/`HEAD` 
 | /admin role <player> | overload.admin.mod | Role check |
 
 
-## Resourcepack module (v1.3.0)
+## Resourcepack module (v1.4.0)
 
 | Command | Permission | Notes |
 | --- | --- | --- |

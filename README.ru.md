@@ -1,4 +1,4 @@
-# OverloadCore v1.3.0
+# OverloadCore v1.4.0
 
 > Русская версия: [README.ru.md](README.ru.md)
 
@@ -143,7 +143,7 @@ unit-тестами `cargo test --lib`).
 - [docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — конфиг, ленивость, шаблоны, прод/тест;
 - [docs/COMMANDS_AND_PERMS.md](docs/COMMANDS_AND_PERMS.md) — матрица команд и прав;
 - [ROADMAP.md](ROADMAP.md) — развитие карты, `admin`, Unicode-глифов, кланов/стран;
-- [CHANGELOG.md](CHANGELOG.md) — сводка изменений к `v1.3.0`;
+- [CHANGELOG.md](CHANGELOG.md) — сводка изменений к `v1.4.0`;
 - [AGENTS.md](AGENTS.md) и [LLMS.md](LLMS.md) — правила для агентов/контрибьюторов;
 - [tools/overload-mcp/README.md](tools/overload-mcp/README.md) — MCP stdio-мост.
 

@@ -96,7 +96,7 @@ Release-safe defaults: `ai_api.enabled = false`, `tokens = []`, `bind = "127.0.0
 `chat_translate.enabled = false`, `api_key = ""`; `economy.wealth_tax.enabled = false`;
 `map.web.bind = "127.0.0.1:8088"`, `public_url = ""`; `perms.bootstrap_admins = []`.
 
-v1.3.0 additions:
+v1.4.0 additions:
 
 - `locale = "en"` — default locale for console/logs/system messages and new players (`en`/`ru`).
   Personal `/locale <code>` is stored in `player_locale` and takes priority.
@@ -143,7 +143,7 @@ Full contract: [docs/API_SDK.md](docs/API_SDK.md); compilable skeleton:
 - [docs/CONFIG_GUIDE.md](docs/CONFIG_GUIDE.md) — configuration, lazy files, reload;
 - [docs/COMMANDS_AND_PERMS.md](docs/COMMANDS_AND_PERMS.md) — commands and permissions;
 - [ROADMAP.md](ROADMAP.md) — planned work (Unicode glyphs, clans/countries);
-- [CHANGELOG.md](CHANGELOG.md) - history through `v1.3.0`;
+- [CHANGELOG.md](CHANGELOG.md) - history through `v1.4.0`;
 - [AGENTS.md](AGENTS.md) and [LLMS.md](LLMS.md) — contributor/LLM notes;
 - [tools/overload-mcp/README.md](tools/overload-mcp/README.md) — MCP stdio bridge.
 
@@ -163,7 +163,7 @@ Full contract: [docs/API_SDK.md](docs/API_SDK.md); compilable skeleton:
 - **SQLite and concurrency.** All writes use `BEGIN IMMEDIATE`; avoid long-running transactions that
   block the server thread.
 - **Localization is EN/RU only.** Only `en` and `ru` catalogs ship; unknown codes fall back to `en`.
-- **Addon loading is compile-in.** There is no dynamic `.hmod` addon loader in v1.3.0; addons are
+- **Addon loading is compile-in.** There is no dynamic `.hmod` addon loader in v1.4.0; addons are
   compiled into the crate. The OverloadCore SDK follows semver; see [docs/API_SDK.md](docs/API_SDK.md).
 - **Pinned SDK.** Built only against Horizon SDK 26.4.1; newer Horizon releases need a SDK bump.
 

@@ -85,7 +85,7 @@ Passwords are stored as Argon2id hashes in `auth_users`; hashes never leave the 
 | `enabled` | `true` | Seed groups/nodes |
 | `bootstrap_admins` | `[]` | Nicks granted `admin` on first enable (empty = no auto-admin) |
 
-### `[admin]` — roles and break-glass (v1.3.0)
+### `[admin]` — roles and break-glass (v1.4.0)
 
 | Key | Default | Notes |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ Passwords are stored as Argon2id hashes in `auth_users`; hashes never leave the 
 
 Commands: `/admin audit [limit]`, `/admin breakglass on|off`, `/admin role <player>`.
 
-### `[resourcepack]` — resource pack metadata (v1.3.0)
+### `[resourcepack]` — resource pack metadata (v1.4.0)
 
 | Key | Default | Notes |
 | --- | --- | --- |
@@ -322,7 +322,27 @@ public_url = ""
   pause_if_players_online (false), shape_default ("square").
 - Task persisted in pregen_task (SQLite); restored on restart.
 
-## [map.backfill] (v1.1.1)
+## [security] (v1.4.0)
+
+Optional security / step-up authentication. Strictly opt-in: defaults keep everything relaxed
+and backward-compatible (`mode = "relaxed"`).
+
+- `mode` (`"relaxed"` | `"strict"`): relaxed disables all checks; strict enables presets for
+  unset fields.
+- `require_admin_sudo` (default false): require an active sudo session before critical commands.
+- `admin_sudo_ttl_secs` (default 600): sudo session lifetime.
+- `require_totp_for_sudo` (default false): require TOTP in addition to the sudo password.
+- `sudo_lockout_attempts` (default 3), `sudo_lockout_secs` (default 900): anti-bruteforce.
+- `enforce_strict_tool_scopes` (default false): ai_api override requires `admin:override`.
+- `allow_legacy_actions_override` (default true): legacy `actions` grants `admin:moderate`.
+- `require_https_mcp_non_loopback` (default false): require HTTPS for non-loopback MCP URLs.
+- `redact_ip_in_audit` (default false): redact IP addresses in audit log.
+
+Commands:
+- `/admin sudo set <password>` — set the separate admin password (Argon2id, owner/console only).
+- `/admin sudo <password|totp>` / `/admin unlock` — open a temporary sudo session.
+- `/admin lock` — clear the active sudo session.
+- `/admin sudo totp setup|<code>` — TOTP setup/verify.
 
 - atch_size (4), min_tps_threshold (15.0), pause_if_players_online (false).
 - Reads saved chunks from disk, renders tiles, writes via map_upsert_tile (BEGIN IMMEDIATE).
