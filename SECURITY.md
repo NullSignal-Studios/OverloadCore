@@ -4,13 +4,14 @@
 
 | Version | Supported |
 | --- | --- |
+| 1.4.x | ✅ security fixes |
 | 1.3.x | ✅ security fixes |
 | 1.2.x | ✅ security fixes |
 | 1.0.x | ✅ security fixes |
 | < 1.0 | ❌ |
 
-OverloadCore v1.3.1 targets **Horizon Server 26.4.1** (pinned SDK). Security fixes are released for
-the latest `1.3.x` line. The mod ships 20 modules (admin, ai_api, antibot, antigrief, auction, auth,
+OverloadCore v1.4.0 targets **Horizon Server 26.4.1** (pinned SDK). Security fixes are released for
+the latest `1.4.x` line. The mod ships 20 modules (admin, ai_api, antibot, antigrief, auction, auth,
 chat_filter, chat_translate, display, economy, essentials, locale, map, menus, perms, pregen, protect,
 resourcepack, shop, updates).
 

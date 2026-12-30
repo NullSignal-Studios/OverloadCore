@@ -1,7 +1,7 @@
 # OverloadCore — agent notes
 
 ## What this is
-Modular server mod for Horizon Server 26.4.1 (Minecraft Java Edition 26.4.1), release `v1.3.0`.
+Modular server mod for Horizon Server 26.4.1 (Minecraft Java Edition 26.4.1), release `v1.4.0`.
 Entry point is the native `.hmod` package in `plugin/overload_core/`. The registry holds 20 modules
 (17 base + `map` with web map + `locale` + `updates` + `admin` + `ai_api`); public SDK is `overload_core::sdk`
 (`API_VERSION = "1.0"`).

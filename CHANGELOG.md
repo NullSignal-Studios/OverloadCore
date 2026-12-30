@@ -3,6 +3,44 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.4.0] - 2026-12-30
+
+### Added
+
+- `SecurityConfig` section `[security]` (opt-in, defaults to `mode = "relaxed"`): `mode`,
+  `require_admin_sudo`, `admin_sudo_ttl_secs`, `require_totp_for_sudo`, `sudo_lockout_attempts`,
+  `sudo_lockout_secs`, `enforce_strict_tool_scopes`, `allow_legacy_actions_override`,
+  `require_https_mcp_non_loopback`, `redact_ip_in_audit`.
+- Admin sudo / step-up authentication: `/admin sudo set <password>`, `/admin sudo <cred>`,
+  `/admin unlock`, `/admin lock`, `/admin sudo totp setup|<code>`. Separate Argon2id password
+  stored in SQLite (`admin_sudo_hash` meta), in-memory sessions with TTL, anti-bruteforce
+  lockout, optional TOTP (RFC 6238, SHA-1) with replay protection. Critical commands can
+  require an active sudo session when `require_admin_sudo = true`.
+- `redact_ip_in_audit` toggle in `[security]` controls IP redaction in `CoreEvent::audit()`.
+- `enforce_strict_tool_scopes` / `allow_legacy_actions_override` toggles for `ai_api`.
+- `OVERLOAD_REQUIRE_HTTPS` env var for the MCP bridge (default off).
+
+### Changed
+
+- `admin` module: breakglass `off` now requires owner. Sudo session masking in audit.
+- `ai_api` `handle_tool()` now enforces per-tool scope categories (read/moderate/override)
+  before execution; legacy `actions` never grants `admin:override`.
+- `generate_token()` uses `getrandom` (CSPRNG) instead of SHA-256(timestamp+PID).
+- `queue_task()` cancels timed-out tasks via `AtomicBool`.
+- `event_bus` IP redaction is now opt-in (controlled by `redact_ip_in_audit`).
+- Module count: 20 (added `admin` already counted; no new modules).
+
+## [1.3.1] - 2026-12-30
+
+### Security
+
+- `ai_api` tool authorization: per-tool scope categories, legacy actions no longer grants override.
+- `event_bus`: IP addresses excluded from audit serialization.
+- `generate_token()`: CSPRNG via getrandom.
+- `queue_task()`: cancelled/timed-out tasks skipped in `on_tick()`.
+- `/admin breakglass off`: owner only.
+- MCP bridge: plain HTTP only for loopback; HTTPS required for remote hosts.
+
 ## [1.3.0] - 2026-12-29
 
 ### Added

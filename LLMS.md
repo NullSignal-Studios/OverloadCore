@@ -79,7 +79,7 @@ cargo horizon-mod build
 - `README.md` — overview, build, run, network, Known Limitations.
 - `ROADMAP.md` — planned work (chunk preloading, hillshading, mobile UI, `admin` module,
   Unicode glyphs, clans/countries).
-- `CHANGELOG.md` - history through v1.3.0.
+- `CHANGELOG.md` - history through v1.4.0.
 - `AGENTS.md` — contributor rules; `tools/overload-mcp/README.md` — MCP bridge.
 
 ## Safety
