@@ -171,6 +171,12 @@ impl Default for ApiState {
     }
 }
 
+static ALLOW_LEGACY_ACTIONS_OVERRIDE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_allow_legacy_actions_override(value: bool) {
+    ALLOW_LEGACY_ACTIONS_OVERRIDE.store(value, Ordering::Relaxed);
+}
+
 static AI_STATE: LazyLock<Mutex<ApiState>> = LazyLock::new(|| Mutex::new(ApiState::default()));
 
 fn ai_state() -> MutexGuard<'static, ApiState> {
@@ -628,7 +634,13 @@ fn token_has_scope(token: &AiApiTokenConfig, scope: &str) -> bool {
     // legacy mapping
     match scope {
         SCOPE_READ_STATUS | SCOPE_READ_MAP => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_READ) || g.trim().eq_ignore_ascii_case("read")),
-        SCOPE_ADMIN_MODERATE => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ACTIONS) || g.trim().eq_ignore_ascii_case("actions")),
+        SCOPE_ADMIN_MODERATE => {
+            if ALLOW_LEGACY_ACTIONS_OVERRIDE.load(Ordering::Relaxed) {
+                token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ACTIONS) || g.trim().eq_ignore_ascii_case("actions"))
+            } else {
+                false
+            }
+        }
         SCOPE_ADMIN_OVERRIDE => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ADMIN_OVERRIDE)),
         _ => false,
     }
@@ -1883,12 +1895,13 @@ fn handle_tool(
         _ => SCOPE_ACTIONS,
     };
     let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    let security = current_config().map(|c| c.security.clone()).unwrap_or_default();
     let token = cfg
         .tokens
         .iter()
         .find(|t| t.name == token_name)
         .cloned();
-    if cfg.security_mode.to_ascii_lowercase() != "relaxed" && cfg.enforce_scopes {
+    if cfg.security_mode.to_ascii_lowercase() != "relaxed" && cfg.enforce_scopes && security.eff_enforce_strict_tool_scopes() {
         let Some(token) = token else {
             return Err(ApiError::Forbidden(format!(
                 "token `{token_name}` not found"

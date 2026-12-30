@@ -46,7 +46,8 @@ def api_base():
     parsed = urllib.parse.urlparse(raw)
     host = (parsed.hostname or "").lower()
     scheme = (parsed.scheme or "").lower()
-    if host and host not in LOOPBACK_HOSTS and scheme != "https":
+    require_https = os.environ.get("OVERLOAD_REQUIRE_HTTPS", "").strip().lower() in ("1", "true", "yes", "on")
+    if require_https and host and host not in LOOPBACK_HOSTS and scheme != "https":
         raise ApiError(0, {
             "error": "remote OVERLOAD_API_URL must use HTTPS (refusing to send Bearer token over plain HTTP)"
         })

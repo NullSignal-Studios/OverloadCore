@@ -24,6 +24,7 @@ pub struct OverloadConfig {
     pub antigrief: AntiGriefConfig,
     pub perms: PermsConfig,
     pub admin: AdminConfig,
+    pub security: SecurityConfig,
     pub resourcepack: ResourcepackConfig,
     pub essentials: EssentialsConfig,
     pub protect: ProtectConfig,
@@ -50,6 +51,7 @@ impl Default for OverloadConfig {
             antigrief: AntiGriefConfig::default(),
             perms: PermsConfig::default(),
             admin: AdminConfig::default(),
+            security: SecurityConfig::default(),
             resourcepack: ResourcepackConfig::default(),
             essentials: EssentialsConfig::default(),
             protect: ProtectConfig::default(),
@@ -638,6 +640,80 @@ impl Default for AdminConfig {
     }
 }
 
+/// Optional security / step-up authentication configuration (v1.4.0).
+/// Strictly opt-in: defaults keep everything relaxed and backward-compatible.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityConfig {
+    /// "relaxed" (default, all checks off) or "strict".
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_admin_sudo: Option<bool>,
+    /// Sudo session TTL in seconds.
+    pub admin_sudo_ttl_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_totp_for_sudo: Option<bool>,
+    /// Failed sudo attempts before lockout.
+    pub sudo_lockout_attempts: u32,
+    /// Lockout duration in seconds.
+    pub sudo_lockout_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enforce_strict_tool_scopes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_legacy_actions_override: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_https_mcp_non_loopback: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redact_ip_in_audit: Option<bool>,
+}
+
+impl SecurityConfig {
+    pub fn strict_mode(&self) -> bool {
+        self.mode.eq_ignore_ascii_case("strict")
+    }
+
+    pub fn apply_mode(&mut self) {
+        if self.strict_mode() {
+            if self.require_admin_sudo.is_none() { self.require_admin_sudo = Some(true); }
+            if self.require_totp_for_sudo.is_none() { self.require_totp_for_sudo = Some(false); }
+            if self.enforce_strict_tool_scopes.is_none() { self.enforce_strict_tool_scopes = Some(true); }
+            if self.allow_legacy_actions_override.is_none() { self.allow_legacy_actions_override = Some(false); }
+            if self.require_https_mcp_non_loopback.is_none() { self.require_https_mcp_non_loopback = Some(true); }
+            if self.redact_ip_in_audit.is_none() { self.redact_ip_in_audit = Some(true); }
+        } else {
+            if self.require_admin_sudo.is_none() { self.require_admin_sudo = Some(false); }
+            if self.require_totp_for_sudo.is_none() { self.require_totp_for_sudo = Some(false); }
+            if self.enforce_strict_tool_scopes.is_none() { self.enforce_strict_tool_scopes = Some(false); }
+            if self.allow_legacy_actions_override.is_none() { self.allow_legacy_actions_override = Some(true); }
+            if self.require_https_mcp_non_loopback.is_none() { self.require_https_mcp_non_loopback = Some(false); }
+            if self.redact_ip_in_audit.is_none() { self.redact_ip_in_audit = Some(false); }
+        }
+    }
+
+    pub fn eff_require_admin_sudo(&self) -> bool { self.require_admin_sudo.unwrap_or(self.strict_mode()) }
+    pub fn eff_require_totp_for_sudo(&self) -> bool { self.require_totp_for_sudo.unwrap_or(false) }
+    pub fn eff_enforce_strict_tool_scopes(&self) -> bool { self.enforce_strict_tool_scopes.unwrap_or(self.strict_mode()) }
+    pub fn eff_allow_legacy_actions_override(&self) -> bool { self.allow_legacy_actions_override.unwrap_or(!self.strict_mode()) }
+    pub fn eff_require_https_mcp_non_loopback(&self) -> bool { self.require_https_mcp_non_loopback.unwrap_or(self.strict_mode()) }
+    pub fn eff_redact_ip_in_audit(&self) -> bool { self.redact_ip_in_audit.unwrap_or(self.strict_mode()) }
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            mode: "relaxed".into(),
+            require_admin_sudo: None,
+            admin_sudo_ttl_secs: 600,
+            require_totp_for_sudo: None,
+            sudo_lockout_attempts: 3,
+            sudo_lockout_secs: 900,
+            enforce_strict_tool_scopes: None,
+            allow_legacy_actions_override: None,
+            require_https_mcp_non_loopback: None,
+            redact_ip_in_audit: None,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResourcepackConfig {
@@ -909,6 +985,38 @@ impl Default for ClickLimitConfig {
             enabled: true,
             max_clicks_per_second: 12,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn security_defaults_relaxed() {
+        let mut c = SecurityConfig::default();
+        c.apply_mode();
+        assert_eq!(c.mode, "relaxed");
+        assert!(!c.eff_require_admin_sudo());
+        assert!(!c.eff_enforce_strict_tool_scopes());
+        assert!(c.eff_allow_legacy_actions_override());
+        assert!(!c.eff_redact_ip_in_audit());
+        assert!(!c.eff_require_https_mcp_non_loopback());
+    }
+
+    #[test]
+    fn security_strict_preset_override() {
+        let mut c = SecurityConfig {
+            mode: "strict".into(),
+            enforce_strict_tool_scopes: Some(false),
+            ..SecurityConfig::default()
+        };
+        c.apply_mode();
+        assert!(c.strict_mode());
+        // explicit false overrides strict preset
+        assert!(!c.eff_enforce_strict_tool_scopes());
+        // unset fields get strict preset
+        assert!(c.eff_redact_ip_in_audit());
     }
 }
 

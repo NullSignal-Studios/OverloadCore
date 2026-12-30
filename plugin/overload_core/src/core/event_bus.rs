@@ -1,7 +1,7 @@
 //! Internal synchronous event bus. The runtime publishes high-level [`CoreEvent`]s; subscribers
 //! (currently the SQLite audit writer, and future modules) are called in registration order.
 
-use std::{sync::{Arc, RwLock}, time::Duration};
+use std::{sync::{Arc, RwLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 
 /// Why a connection or login was refused by the anti-bot guard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,12 @@ impl BlockReason {
     }
 }
 
-/// High-level events on the internal bus. Horizon hooks are translated into these by the runtime.
+/// Global toggle for IP redaction in audit (updated from SecurityConfig on config load).
+pub static REDACT_IP_IN_AUDIT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_redact_ip_in_audit(value: bool) {
+    REDACT_IP_IN_AUDIT.store(value, Ordering::Relaxed);
+}
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
     ServerStarted { dedicated: bool },
@@ -52,11 +57,14 @@ impl CoreEvent {
                 format!("dedicated={dedicated}"),
             ),
             Self::ServerStopping => ("server_stopping", None, String::new()),
-            Self::PlayerJoined { uuid, name, .. } => (
-                "player_joined",
-                Some(name.clone()),
-                format!("uuid={}", uuid_hex(*uuid)),
-            ),
+            Self::PlayerJoined { uuid, name, address } => {
+                let detail = if REDACT_IP_IN_AUDIT.load(Ordering::Relaxed) {
+                    format!("uuid={}", uuid_hex(*uuid))
+                } else {
+                    format!("uuid={} address={}", uuid_hex(*uuid), address.as_deref().unwrap_or("-"))
+                };
+                ("player_joined", Some(name.clone()), detail)
+            },
             Self::PlayerLeft { uuid, name } => (
                 "player_left",
                 Some(name.clone()),
@@ -112,16 +120,22 @@ impl CoreEvent {
                 name.clone(),
                 format!("uuid={} retry_after={}s", uuid_hex(*uuid), retry_secs(*retry_after)),
             ),
-            Self::ConnectionBlocked { reason, .. } => (
-                "connection_blocked",
-                None,
-                format!("reason={}", reason.as_str()),
-            ),
-            Self::SessionsKicked { count, .. } => (
-                "sessions_kicked",
-                None,
-                format!("count={count}"),
-            ),
+            Self::ConnectionBlocked { address, reason } => {
+                let detail = if REDACT_IP_IN_AUDIT.load(Ordering::Relaxed) {
+                    format!("reason={}", reason.as_str())
+                } else {
+                    format!("address={address} reason={}", reason.as_str())
+                };
+                ("connection_blocked", None, detail)
+            },
+            Self::SessionsKicked { address, count } => {
+                let detail = if REDACT_IP_IN_AUDIT.load(Ordering::Relaxed) {
+                    format!("count={count}")
+                } else {
+                    format!("address={address} count={count}")
+                };
+                ("sessions_kicked", None, detail)
+            },
         })
     }
 }
@@ -185,6 +199,7 @@ mod tests {
 
     #[test]
     fn audit_excludes_ip_addresses() {
+        crate::core::event_bus::set_redact_ip_in_audit(true);
         let event = CoreEvent::PlayerJoined {
             uuid: 1,
             name: "alice".into(),

@@ -12,7 +12,7 @@ use crate::{
     api::OverloadAPI,
     core::{
         config::{self, LoadResult, OverloadConfig},
-        event_bus::CoreEvent,
+        event_bus::{self, CoreEvent},
         module::ModuleRegistry,
     },
 };
@@ -65,14 +65,17 @@ impl OverloadRuntime {
     }
 
     /// Replaces the live config snapshot after a validated hot reload (`ai_api` PATCH).
-    pub fn replace_config(&self, config: OverloadConfig) {
+    pub fn replace_config(&self, mut config: OverloadConfig) {
+        config.security.apply_mode();
+        event_bus::set_redact_ip_in_audit(config.security.eff_redact_ip_in_audit());
+        crate::modules::ai_api::set_allow_legacy_actions_override(config.security.eff_allow_legacy_actions_override());
         self.set_config(config);
     }
 
     /// Loads the config, opens SQLite, enables modules and announces server start.
     pub fn start(&self, host: &mut dyn ServerHost, dedicated: bool) {
         let logger = self.api.logger();
-        let config = match config::load_or_create(host) {
+        let mut config = match config::load_or_create(host) {
             LoadResult::Loaded(config) => {
                 logger.info(host, "config/overload_core/config.toml loaded");
                 config
@@ -98,6 +101,9 @@ impl OverloadRuntime {
                 config
             }
         };
+        config.security.apply_mode();
+        event_bus::set_redact_ip_in_audit(config.security.eff_redact_ip_in_audit());
+        crate::modules::ai_api::set_allow_legacy_actions_override(config.security.eff_allow_legacy_actions_override());
 
         self.audit_enabled.store(config.log_events, Ordering::Relaxed);
 

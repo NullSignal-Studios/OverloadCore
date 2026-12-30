@@ -9,7 +9,7 @@
 //! All state lives behind one mutex + the API's session registry; hooks never allocate on the
 //! happy path of `player_move`.
 
-mod password;
+pub mod password;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
