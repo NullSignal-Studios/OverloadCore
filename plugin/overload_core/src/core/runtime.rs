@@ -69,6 +69,7 @@ impl OverloadRuntime {
         config.security.apply_mode();
         event_bus::set_redact_ip_in_audit(config.security.eff_redact_ip_in_audit());
         crate::modules::ai_api::set_allow_legacy_actions_override(config.security.eff_allow_legacy_actions_override());
+        self.audit_enabled.store(config.log_events, Ordering::Relaxed);
         self.set_config(config);
     }
 

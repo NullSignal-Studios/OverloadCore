@@ -1763,21 +1763,59 @@ fn handle_config_patch(
         .map_err(|error| ApiError::Internal(format!("save config: {error}")))?;
     runtime.replace_config(new_config.clone());
 
+    // Determine which modules are affected by the changed config sections.
+    // Only those (and their dependents) are reloaded; unrelated modules are untouched.
+    let mut affected: Vec<&str> = Vec::new();
+    for key in patch_object.keys() {
+        let module_name = match key.as_str() {
+            "log_events" => None,
+            "locale" => Some("locale"),
+            "auth" => Some("auth"),
+            "antibot" => Some("antibot"),
+            "antigrief" => Some("antigrief"),
+            "perms" => Some("perms"),
+            "admin" | "security" => Some("admin"),
+            "resourcepack" => Some("resourcepack"),
+            "essentials" => Some("essentials"),
+            "protect" => Some("protect"),
+            "display" => Some("display"),
+            "economy" => Some("economy"),
+            "menus" => Some("menus"),
+            "shop" => Some("shop"),
+            "auction" => Some("auction"),
+            "map" => Some("map"),
+            "chat_filter" => Some("chat_filter"),
+            "chat_translate" => Some("chat_translate"),
+            "updates" => Some("updates"),
+            "pregen" => Some("pregen"),
+            _ => None,
+        };
+        if let Some(name) = module_name {
+            if !affected.contains(&name) {
+                affected.push(name);
+            }
+        }
+    }
+
     let mut reload_errors = Vec::new();
     let mut reloaded_modules = Vec::new();
-    for module in runtime.registry().modules() {
-        let name = module.name();
-        if name == "ai_api" {
-            continue;
-        }
-        if name == "display" {
-            let _ = display::apply_config_for_api(host, api, new_config.display.clone());
-            reloaded_modules.push(json!("display"));
-            continue;
-        }
-        match runtime.registry().reload_module(api, &new_config, name) {
-            Ok(()) => reloaded_modules.push(json!(name)),
-            Err(error) => reload_errors.push(json!({ "module": name, "error": error })),
+
+    // Display has its own config application path (clears tabs/sidebars).
+    if affected.contains(&"display") {
+        let _ = display::apply_config_for_api(host, api, new_config.display.clone());
+        reloaded_modules.push(json!("display"));
+    }
+    let non_display_affected: Vec<&str> =
+        affected.iter().copied().filter(|name| *name != "display").collect();
+    if !non_display_affected.is_empty() {
+        let results = runtime
+            .registry()
+            .reload_affected(api, &new_config, &non_display_affected);
+        for (name, outcome) in results {
+            match outcome {
+                Ok(()) => reloaded_modules.push(json!(name)),
+                Err(error) => reload_errors.push(json!({ "module": name, "error": error })),
+            }
         }
     }
     crate::modules::resync_command_trees_all(host, api);

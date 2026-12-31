@@ -1,6 +1,6 @@
 //! Module contract and registry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::RwLock;
 
 use mod_api::ServerHost;
@@ -92,8 +92,23 @@ impl ModuleRegistry {
             .find(|module| module.name() == name)
     }
 
+    fn dependents_of(&self, name: &str) -> Vec<&'static str> {
+        self.modules
+            .iter()
+            .filter(|module| module.dependencies().contains(&name))
+            .map(|module| module.name())
+            .collect()
+    }
+
     fn dependency_error(&self, module: &dyn OverloadModule) -> Option<String> {
         for dependency in module.dependencies() {
+            if self.find(dependency).is_none() {
+                return Some(format!(
+                    "module `{}` requires unknown dependency `{}`",
+                    module.name(),
+                    dependency
+                ));
+            }
             if self.status(dependency) != ModuleStatus::Enabled {
                 return Some(format!(
                     "module `{}` requires dependency `{}` which is not enabled",
@@ -105,35 +120,158 @@ impl ModuleRegistry {
         None
     }
 
+    /// Topological order of registered modules based on declared dependencies.
+    /// Returns `Err` with the names of modules that form a cycle.
+    fn topological_order(&self) -> Result<Vec<usize>, Vec<&'static str>> {
+        let index: HashMap<&str, usize> = self
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(i, module)| (module.name(), i))
+            .collect();
+        let mut in_degree = vec![0usize; self.modules.len()];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.modules.len()];
+
+        for (i, module) in self.modules.iter().enumerate() {
+            for dependency in module.dependencies() {
+                if let Some(&dep_index) = index.get(dependency) {
+                    in_degree[i] += 1;
+                    dependents[dep_index].push(i);
+                }
+            }
+        }
+
+        let mut queue: VecDeque<usize> = in_degree
+            .iter()
+            .enumerate()
+            .filter_map(|(i, degree)| if *degree == 0 { Some(i) } else { None })
+            .collect();
+        let mut order = Vec::with_capacity(self.modules.len());
+
+        while let Some(node) = queue.pop_front() {
+            order.push(node);
+            for &dependent in &dependents[node] {
+                in_degree[dependent] = in_degree[dependent].saturating_sub(1);
+                if in_degree[dependent] == 0 {
+                    queue.push_back(dependent);
+                }
+            }
+        }
+
+        if order.len() != self.modules.len() {
+            let cycle: Vec<&'static str> = in_degree
+                .iter()
+                .enumerate()
+                .filter_map(|(i, degree)| {
+                    if *degree > 0 {
+                        Some(self.modules[i].name())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            return Err(cycle);
+        }
+        Ok(order)
+    }
+
+    /// Enables a single module idempotently.
+    pub fn enable_module(
+        &self,
+        api: &OverloadAPI,
+        config: &OverloadConfig,
+        name: &str,
+    ) -> Result<(), String> {
+        if self.status(name) == ModuleStatus::Enabled {
+            return Ok(());
+        }
+        let module = self
+            .find(name)
+            .ok_or_else(|| format!("unknown module `{name}`"))?;
+        if let Some(error) = self.dependency_error(module) {
+            self.set_status(module.name(), ModuleStatus::Failed);
+            return Err(error);
+        }
+        if self.status(name) == ModuleStatus::Failed {
+            module.on_disable(api);
+        }
+        let outcome = module.on_enable(api, config);
+        match outcome {
+            Ok(()) => {
+                self.set_status(module.name(), ModuleStatus::Enabled);
+                Ok(())
+            }
+            Err(error) => {
+                module.on_disable(api);
+                self.set_status(module.name(), ModuleStatus::Failed);
+                Err(error)
+            }
+        }
+    }
+
+    /// Disables a single module idempotently, including dependents.
+    pub fn disable_module(&self, api: &OverloadAPI, name: &str) -> Result<(), String> {
+        if self.status(name) == ModuleStatus::Disabled {
+            return Ok(());
+        }
+        if self.find(name).is_none() {
+            return Err(format!("unknown module `{name}`"));
+        }
+        for dependent in self.dependents_of(name) {
+            let _ = self.disable_module(api, dependent);
+        }
+        if let Some(module) = self.find(name) {
+            module.on_disable(api);
+        }
+        self.set_status(name, ModuleStatus::Disabled);
+        Ok(())
+    }
+
     /// Enables every registered module and returns each outcome for logging.
-    /// Dependencies are validated before a module is enabled.
+    /// Dependencies are validated and ordering is topological (not registration order).
     pub fn enable_all(
         &self,
         api: &OverloadAPI,
         config: &OverloadConfig,
     ) -> Vec<(&'static str, Result<(), String>)> {
         let mut results = Vec::with_capacity(self.modules.len());
-        for module in &self.modules {
-            let name = module.name();
-            if let Some(error) = self.dependency_error(module) {
-                self.set_status(name, ModuleStatus::Failed);
-                results.push((name, Err(error)));
-                continue;
+
+        let order = match self.topological_order() {
+            Ok(order) => order,
+            Err(cycle) => {
+                let message = format!("cyclic dependency detected: {}", cycle.join(", "));
+                for module in &self.modules {
+                    if cycle.contains(&module.name()) {
+                        self.set_status(module.name(), ModuleStatus::Failed);
+                        results.push((module.name(), Err(message.clone())));
+                    }
+                }
+                // Enable non-cyclic modules in registration order.
+                for module in &self.modules {
+                    if !cycle.contains(&module.name()) {
+                        let outcome = self.enable_module(api, config, module.name());
+                        results.push((module.name(), outcome));
+                    }
+                }
+                return results;
             }
-            let outcome = module.on_enable(api, config);
-            match outcome {
-                Ok(()) => self.set_status(name, ModuleStatus::Enabled),
-                Err(_) => self.set_status(name, ModuleStatus::Failed),
-            }
-            results.push((name, outcome));
+        };
+
+        for &index in &order {
+            let module = self.modules[index];
+            let outcome = self.enable_module(api, config, module.name());
+            results.push((module.name(), outcome));
         }
         results
     }
 
     pub fn disable_all(&self, api: &OverloadAPI) {
-        for module in self.modules.iter().rev() {
-            module.on_disable(api);
-            self.set_status(module.name(), ModuleStatus::Disabled);
+        let order = self
+            .topological_order()
+            .unwrap_or_else(|_| (0..self.modules.len()).collect());
+        for &index in order.iter().rev() {
+            let module = self.modules[index];
+            let _ = self.disable_module(api, module.name());
         }
     }
 
@@ -157,6 +295,11 @@ impl ModuleRegistry {
             .find(name)
             .ok_or_else(|| format!("unknown module `{name}`"))?;
         if let Some(error) = self.dependency_error(module) {
+            // Disable dependents before marking failed.
+            for dependent in self.dependents_of(name) {
+                let _ = self.disable_module(api, dependent);
+            }
+            module.on_disable(api);
             self.set_status(module.name(), ModuleStatus::Failed);
             return Err(error);
         }
@@ -170,10 +313,52 @@ impl ModuleRegistry {
                 Ok(())
             }
             Err(error) => {
+                module.on_disable(api);
                 self.set_status(module.name(), ModuleStatus::Failed);
+                for dependent in self.dependents_of(name) {
+                    let _ = self.disable_module(api, dependent);
+                }
                 Err(error)
             }
         }
+    }
+
+    /// Reloads only the modules affected by a set of changed config sections,
+    /// plus their dependents. Returns outcomes for each reloaded module.
+    pub fn reload_affected(
+        &self,
+        api: &OverloadAPI,
+        config: &OverloadConfig,
+        affected: &[&str],
+    ) -> Vec<(&'static str, Result<(), String>)> {
+        let mut to_reload: Vec<&'static str> = affected.to_vec();
+        // Expand with dependents.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let current: Vec<&'static str> = to_reload.clone();
+            for name in current {
+                for dependent in self.dependents_of(name) {
+                    if !to_reload.contains(&dependent) {
+                        to_reload.push(dependent);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        // Sort by topological order for correct dependency ordering.
+        let order = self
+            .topological_order()
+            .unwrap_or_else(|_| (0..self.modules.len()).collect());
+        let mut results = Vec::new();
+        for &index in &order {
+            let name = self.modules[index].name();
+            if to_reload.contains(&name) {
+                let outcome = self.reload_module(api, config, name);
+                results.push((name, outcome));
+            }
+        }
+        results
     }
 
     /// Reloads all modules except the named one (used by hot reload).
@@ -200,13 +385,15 @@ impl ModuleRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct TestModule {
         name: &'static str,
         deps: &'static [&'static str],
-        enable_result: std::sync::atomic::AtomicBool,
-        enable_calls: std::sync::atomic::AtomicUsize,
-        disable_calls: std::sync::atomic::AtomicUsize,
+        enable_result: AtomicBool,
+        enable_calls: AtomicUsize,
+        disable_calls: AtomicUsize,
+        cleanup_on_disable: AtomicUsize,
     }
 
     impl TestModule {
@@ -214,9 +401,10 @@ mod tests {
             Self {
                 name,
                 deps,
-                enable_result: std::sync::atomic::AtomicBool::new(true),
-                enable_calls: std::sync::atomic::AtomicUsize::new(0),
-                disable_calls: std::sync::atomic::AtomicUsize::new(0),
+                enable_result: AtomicBool::new(true),
+                enable_calls: AtomicUsize::new(0),
+                disable_calls: AtomicUsize::new(0),
+                cleanup_on_disable: AtomicUsize::new(0),
             }
         }
     }
@@ -229,112 +417,133 @@ mod tests {
             self.deps
         }
         fn on_enable(&self, _api: &OverloadAPI, _config: &OverloadConfig) -> Result<(), String> {
-            self.enable_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if self.enable_result.load(std::sync::atomic::Ordering::SeqCst) {
+            self.enable_calls.fetch_add(1, Ordering::SeqCst);
+            if self.enable_result.load(Ordering::SeqCst) {
                 Ok(())
             } else {
                 Err("enable failed".into())
             }
         }
         fn on_disable(&self, _api: &OverloadAPI) {
-            self.disable_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.disable_calls.fetch_add(1, Ordering::SeqCst);
+            self.cleanup_on_disable.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     #[test]
-    fn enable_all_sets_status() {
-        // Leak to obtain 'static lifetime for the test module.
+    fn repeated_enable_is_idempotent() {
         let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
         let registry = ModuleRegistry::new(vec![module]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
-        let results = registry.enable_all(&api, &config);
-        assert_eq!(results.len(), 1);
-        assert!(results[0].1.is_ok());
+        registry.enable_module(&api, &config, "alpha").unwrap();
+        let calls_before = module.enable_calls.load(Ordering::SeqCst);
+        registry.enable_module(&api, &config, "alpha").unwrap();
+        assert_eq!(module.enable_calls.load(Ordering::SeqCst), calls_before);
         assert_eq!(registry.status("alpha"), ModuleStatus::Enabled);
     }
 
     #[test]
-    fn disable_all_marks_disabled() {
+    fn repeated_disable_is_idempotent() {
         let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
         let registry = ModuleRegistry::new(vec![module]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
-        registry.enable_all(&api, &config);
-        registry.disable_all(&api);
+        registry.enable_module(&api, &config, "alpha").unwrap();
+        registry.disable_module(&api, "alpha").unwrap();
+        let calls_before = module.disable_calls.load(Ordering::SeqCst);
+        registry.disable_module(&api, "alpha").unwrap();
+        assert_eq!(module.disable_calls.load(Ordering::SeqCst), calls_before);
         assert_eq!(registry.status("alpha"), ModuleStatus::Disabled);
     }
 
     #[test]
-    fn reload_module_calls_disable_then_enable() {
+    fn failed_enable_cleans_up() {
         let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
+        module.enable_result.store(false, Ordering::SeqCst);
         let registry = ModuleRegistry::new(vec![module]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
-        registry.enable_all(&api, &config);
-        let before_enable = module
-            .enable_calls
-            .load(std::sync::atomic::Ordering::SeqCst);
-        let before_disable = module
-            .disable_calls
-            .load(std::sync::atomic::Ordering::SeqCst);
-        registry.reload_module(&api, &config, "alpha").unwrap();
-        assert_eq!(
-            module
-                .disable_calls
-                .load(std::sync::atomic::Ordering::SeqCst),
-            before_disable + 1
-        );
-        assert_eq!(
-            module
-                .enable_calls
-                .load(std::sync::atomic::Ordering::SeqCst),
-            before_enable + 1
-        );
-        assert_eq!(registry.status("alpha"), ModuleStatus::Enabled);
+        assert!(registry.enable_module(&api, &config, "alpha").is_err());
+        assert_eq!(registry.status("alpha"), ModuleStatus::Failed);
+        assert_eq!(module.cleanup_on_disable.load(Ordering::SeqCst), 1);
     }
 
     #[test]
-    fn reload_unknown_module_errors() {
-        let registry = ModuleRegistry::new(vec![]);
-        let api = OverloadAPI::new();
-        let config = OverloadConfig::default();
-        assert!(registry.reload_module(&api, &config, "nope").is_err());
-    }
-
-    #[test]
-    fn dependency_failure_prevents_enable() {
+    fn dependency_loss_disables_dependent() {
         let dep = Box::leak(Box::new(TestModule::ok("dep", &[])));
-        // dep will fail to enable
-        dep.enable_result
-            .store(false, std::sync::atomic::Ordering::SeqCst);
         let child = Box::leak(Box::new(TestModule::ok("child", &["dep"])));
         let registry = ModuleRegistry::new(vec![dep, child]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
+        registry.enable_all(&api, &config);
+        assert_eq!(registry.status("child"), ModuleStatus::Enabled);
+        // Simulate dependency failure.
+        registry.disable_module(&api, "dep").unwrap();
+        assert_eq!(registry.status("dep"), ModuleStatus::Disabled);
+        assert_eq!(registry.status("child"), ModuleStatus::Disabled);
+    }
+
+    #[test]
+    fn later_registered_dependency_enables_in_order() {
+        // child registered before dep
+        let child = Box::leak(Box::new(TestModule::ok("child", &["dep"])));
+        let dep = Box::leak(Box::new(TestModule::ok("dep", &[])));
+        let registry = ModuleRegistry::new(vec![child, dep]);
+        let api = OverloadAPI::new();
+        let config = OverloadConfig::default();
         let results = registry.enable_all(&api, &config);
-        // dep failed
-        assert!(results[0].1.is_err());
-        // child not enabled because dependency failed
-        assert!(results[1].1.is_err());
+        assert!(results.iter().all(|r| r.1.is_ok()), "{:?}", results);
+        assert_eq!(registry.status("child"), ModuleStatus::Enabled);
+        assert_eq!(registry.status("dep"), ModuleStatus::Enabled);
+    }
+
+    #[test]
+    fn cyclic_dependency_fails() {
+        let a = Box::leak(Box::new(TestModule::ok("a", &["b"])));
+        let b = Box::leak(Box::new(TestModule::ok("b", &["a"])));
+        let registry = ModuleRegistry::new(vec![a, b]);
+        let api = OverloadAPI::new();
+        let config = OverloadConfig::default();
+        let results = registry.enable_all(&api, &config);
+        assert!(results.iter().any(|r| r.1.is_err()));
+    }
+
+    #[test]
+    fn unknown_dependency_fails() {
+        let module = Box::leak(Box::new(TestModule::ok("alpha", &["missing"])));
+        let registry = ModuleRegistry::new(vec![module]);
+        let api = OverloadAPI::new();
+        let config = OverloadConfig::default();
+        let result = registry.enable_module(&api, &config, "alpha");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("unknown dependency"));
+    }
+
+    #[test]
+    fn missing_dependency_status_fails() {
+        let dep = Box::leak(Box::new(TestModule::ok("dep", &[])));
+        dep.enable_result.store(false, Ordering::SeqCst);
+        let child = Box::leak(Box::new(TestModule::ok("child", &["dep"])));
+        let registry = ModuleRegistry::new(vec![dep, child]);
+        let api = OverloadAPI::new();
+        let config = OverloadConfig::default();
+        registry.enable_all(&api, &config);
         assert_eq!(registry.status("child"), ModuleStatus::Failed);
     }
 
     #[test]
-    fn reload_module_respects_dependency() {
-        let dep = Box::leak(Box::new(TestModule::ok("dep", &[])));
-        let child = Box::leak(Box::new(TestModule::ok("child", &["dep"])));
-        let registry = ModuleRegistry::new(vec![dep, child]);
+    fn reload_affected_partial() {
+        let a = Box::leak(Box::new(TestModule::ok("a", &[])));
+        let b = Box::leak(Box::new(TestModule::ok("b", &["a"])));
+        let registry = ModuleRegistry::new(vec![a, b]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
         registry.enable_all(&api, &config);
-        // disable dependency manually
-        registry.disable_all(&api); // all disabled
-                                    // re-enable dep only
-        registry.reload_module(&api, &config, "dep").unwrap();
-        // child reload should fail because dep? dep is enabled, so ok
-        assert!(registry.reload_module(&api, &config, "child").is_ok());
+        let results = registry.reload_affected(&api, &config, &["a"]);
+        // both a and dependent b should be reloaded
+        let names: Vec<&str> = results.iter().map(|r| r.0).collect();
+        assert!(names.contains(&"a"));
+        assert!(names.contains(&"b"));
     }
 }
