@@ -1766,17 +1766,18 @@ fn handle_config_patch(
     let mut reload_errors = Vec::new();
     let mut reloaded_modules = Vec::new();
     for module in runtime.registry().modules() {
-        if module.name() == "ai_api" {
+        let name = module.name();
+        if name == "ai_api" {
             continue;
         }
-        if module.name() == "display" {
+        if name == "display" {
             let _ = display::apply_config_for_api(host, api, new_config.display.clone());
             reloaded_modules.push(json!("display"));
             continue;
         }
-        match module.on_enable(api, &new_config) {
-            Ok(()) => reloaded_modules.push(json!(module.name())),
-            Err(error) => reload_errors.push(json!({ "module": module.name(), "error": error })),
+        match runtime.registry().reload_module(api, &new_config, name) {
+            Ok(()) => reloaded_modules.push(json!(name)),
+            Err(error) => reload_errors.push(json!({ "module": name, "error": error })),
         }
     }
     crate::modules::resync_command_trees_all(host, api);

@@ -159,6 +159,10 @@ impl OverloadModule for AuctionModule {
         "auction"
     }
 
+    fn dependencies(&self) -> &'static [&'static str] {
+        &["economy"]
+    }
+
     fn on_enable(&self, _api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
         match validate_config(&config.auction) {
             Ok(()) => {

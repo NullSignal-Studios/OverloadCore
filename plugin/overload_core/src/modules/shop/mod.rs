@@ -311,6 +311,10 @@ impl OverloadModule for ShopModule {
         "shop"
     }
 
+    fn dependencies(&self) -> &'static [&'static str] {
+        &["economy"]
+    }
+
     fn on_enable(&self, _api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
         if let Err(error) = validate_shop_config(&config.shop) {
             state().config.enabled = false;
