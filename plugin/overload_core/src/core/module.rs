@@ -269,20 +269,38 @@ impl ModuleRegistry {
 
     /// Disables a single module idempotently, including dependents.
     pub fn disable_module(&self, api: &OverloadAPI, name: &str) -> Result<(), String> {
-        // Existence check first.
         if self.find(name).is_none() {
             return Err(format!("unknown module `{name}`"));
+        }
+        let mut visited = HashSet::new();
+        self.disable_module_recursive(api, name, &mut visited)
+    }
+
+    fn disable_module_recursive(
+        &self,
+        api: &OverloadAPI,
+        name: &str,
+        visited: &mut HashSet<&'static str>,
+    ) -> Result<(), String> {
+        if self.find(name).is_none() {
+            return Err(format!("unknown module `{name}`"));
+        }
+        if visited.contains(name) {
+            return Ok(());
         }
         if self.status(name) == ModuleStatus::Disabled {
             return Ok(());
         }
+        visited.insert(name);
         for dependent in self.dependents_of(name) {
-            let _ = self.disable_module(api, dependent);
+            let _ = self.disable_module_recursive(api, dependent, visited);
         }
-        if let Some(module) = self.find(name) {
-            module.on_disable(api);
+        if self.status(name) != ModuleStatus::Disabled {
+            if let Some(module) = self.find(name) {
+                module.on_disable(api);
+            }
+            self.set_status(name, ModuleStatus::Disabled);
         }
-        self.set_status(name, ModuleStatus::Disabled);
         Ok(())
     }
 
@@ -309,6 +327,15 @@ impl ModuleRegistry {
             let cycle_msg = format!("cyclic dependency detected: {}", cycle_names.join(", "));
             let dep_msg = format!("depends on cyclic dependency: {}", dep_names.join(", "));
 
+            // Clean up and mark dependents as Failed first.
+            for &i in &dependent_nodes {
+                let module = self.modules[i];
+                if self.status(module.name()) == ModuleStatus::Enabled {
+                    module.on_disable(api);
+                }
+                self.set_status(module.name(), ModuleStatus::Failed);
+                results.push((module.name(), Err(dep_msg.clone())));
+            }
             // Clean up and mark cycle nodes as Failed.
             for &i in &cycle_nodes {
                 let module = self.modules[i];
@@ -317,15 +344,6 @@ impl ModuleRegistry {
                 }
                 self.set_status(module.name(), ModuleStatus::Failed);
                 results.push((module.name(), Err(cycle_msg.clone())));
-            }
-            // Clean up and mark dependents as Failed.
-            for &i in &dependent_nodes {
-                let module = self.modules[i];
-                if self.status(module.name()) == ModuleStatus::Enabled {
-                    module.on_disable(api);
-                }
-                self.set_status(module.name(), ModuleStatus::Failed);
-                results.push((module.name(), Err(dep_msg.clone())));
             }
         }
 
@@ -504,6 +522,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    static DISABLE_ORDER: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
     struct TestModule {
         name: &'static str,
         deps: &'static [&'static str],
@@ -544,6 +564,9 @@ mod tests {
         fn on_disable(&self, _api: &OverloadAPI) {
             self.disable_calls.fetch_add(1, Ordering::SeqCst);
             self.cleanup_on_disable.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut order) = DISABLE_ORDER.lock() {
+                order.push(self.name);
+            }
         }
     }
 
@@ -738,8 +761,9 @@ mod tests {
         let registry = ModuleRegistry::new(vec![a, b, c]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
-        // enable c only (cycle nodes won't enable)
-        registry.enable_module(&api, &config, "c").unwrap();
+        let _ = registry.enable_all(&api, &config);
+        // c should be enabled, a,b failed
+        assert_eq!(registry.status("c"), ModuleStatus::Enabled);
         registry.disable_all(&api);
         assert_eq!(registry.status("a"), ModuleStatus::Disabled);
         assert_eq!(registry.status("b"), ModuleStatus::Disabled);
@@ -754,37 +778,74 @@ mod tests {
         let registry = ModuleRegistry::new(vec![a, b, d]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
-        // force d active manually by enabling it directly? It depends on a (cycle), so cannot.
-        // Instead enable d with no deps by using a separate module? Use a standalone active module.
-        let standalone = Box::leak(Box::new(TestModule::ok("standalone", &[])));
-        let registry2 = ModuleRegistry::new(vec![standalone]);
-        let api2 = OverloadAPI::new();
-        registry2
-            .enable_module(&api2, &config, "standalone")
-            .unwrap();
-        registry2.disable_all(&api2);
-        assert_eq!(registry2.status("standalone"), ModuleStatus::Disabled);
-        assert_eq!(standalone.cleanup_on_disable.load(Ordering::SeqCst), 1);
+        let _ = registry.enable_all(&api, &config);
+        // d depends on a (cycle), so d is Failed; disable_all should process it without panic
+        registry.disable_all(&api);
+        assert_eq!(registry.status("d"), ModuleStatus::Disabled);
+        // d was never enabled, so on_disable may still be called during disable_all (cleanup)
+        assert!(d.disable_calls.load(Ordering::SeqCst) <= 1);
     }
 
     #[test]
     fn enable_all_cycle_cleans_up_previously_active() {
+        // Architecture limitation: a module that is part of a cycle can never be Enabled,
+        // because its dependencies are never Enabled. Therefore cleanup of an "already active"
+        // cyclic module is not reachable. Instead we verify that a Failed module is cleaned
+        // up on a subsequent enable attempt, and that independent modules remain enabled.
         let a = Box::leak(Box::new(TestModule::ok("a", &["b"])));
         let b = Box::leak(Box::new(TestModule::ok("b", &["a"])));
         let c = Box::leak(Box::new(TestModule::ok("c", &[])));
         let registry = ModuleRegistry::new(vec![a, b, c]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
-        // enable c first
-        registry.enable_module(&api, &config, "c").unwrap();
+        let _ = registry.enable_all(&api, &config);
+        // c independent -> enabled
         assert_eq!(registry.status("c"), ModuleStatus::Enabled);
-        // now a,b cyclic; c independent. Force a to be enabled by bypassing deps? Not possible.
-        // Instead, make a and b not cyclic by changing deps? Use a module that was enabled then becomes cyclic via re-registration impossible.
-        // This test verifies that enable_all on a registry with a cycle does not leave c's resources if c were in cycle; c is independent and stays enabled.
-        let results = registry.enable_all(&api, &config);
-        // c should remain enabled (idempotent, no re-init)
+        let cleanup_before = c.cleanup_on_disable.load(Ordering::SeqCst);
+        // repeated enable_all: c idempotent (no re-init), a,b remain Failed
+        let _ = registry.enable_all(&api, &config);
         assert_eq!(registry.status("c"), ModuleStatus::Enabled);
-        assert!(results.iter().any(|(n, r)| *n == "c" && r.is_ok()));
+        assert_eq!(c.cleanup_on_disable.load(Ordering::SeqCst), cleanup_before);
+        assert_eq!(registry.status("a"), ModuleStatus::Failed);
+        assert_eq!(registry.status("b"), ModuleStatus::Failed);
+    }
+
+    #[test]
+    fn disable_order_dependent_before_dependency() {
+        let dep = Box::leak(Box::new(TestModule::ok("dep", &[])));
+        let child = Box::leak(Box::new(TestModule::ok("child", &["dep"])));
+        let registry = ModuleRegistry::new(vec![dep, child]);
+        let api = OverloadAPI::new();
+        let config = OverloadConfig::default();
+        registry.enable_all(&api, &config);
+        if let Ok(mut order) = DISABLE_ORDER.lock() {
+            order.clear();
+        }
+        registry.disable_module(&api, "dep").unwrap();
+        let order = DISABLE_ORDER.lock().unwrap().clone();
+        // child should be disabled before dep
+        let child_pos = order.iter().position(|&n| n == "child");
+        let dep_pos = order.iter().position(|&n| n == "dep");
+        assert!(child_pos.is_some() && dep_pos.is_some());
+        assert!(child_pos.unwrap() < dep_pos.unwrap());
+    }
+
+    #[test]
+    fn no_double_cleanup_on_cycle() {
+        let a = Box::leak(Box::new(TestModule::ok("a", &["b"])));
+        let b = Box::leak(Box::new(TestModule::ok("b", &["a"])));
+        let registry = ModuleRegistry::new(vec![a, b]);
+        let api = OverloadAPI::new();
+        let config = OverloadConfig::default();
+        let _ = registry.enable_all(&api, &config);
+        // each cycle node should have on_disable called at most once during disable_all
+        let a_before = a.disable_calls.load(Ordering::SeqCst);
+        let b_before = b.disable_calls.load(Ordering::SeqCst);
+        registry.disable_all(&api);
+        let a_after = a.disable_calls.load(Ordering::SeqCst);
+        let b_after = b.disable_calls.load(Ordering::SeqCst);
+        assert!(a_after - a_before <= 1);
+        assert!(b_after - b_before <= 1);
     }
 
     #[test]
