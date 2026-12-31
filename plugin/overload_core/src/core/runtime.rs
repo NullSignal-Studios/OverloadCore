@@ -23,6 +23,7 @@ pub struct OverloadRuntime {
     registry: ModuleRegistry,
     audit_subscribed: AtomicBool,
     audit_enabled: Arc<AtomicBool>,
+    started: AtomicBool,
 }
 
 impl OverloadRuntime {
@@ -33,6 +34,7 @@ impl OverloadRuntime {
             registry: ModuleRegistry::new(modules),
             audit_subscribed: AtomicBool::new(false),
             audit_enabled: Arc::new(AtomicBool::new(true)),
+            started: AtomicBool::new(false),
         }
     }
 
@@ -75,6 +77,10 @@ impl OverloadRuntime {
 
     /// Loads the config, opens SQLite, enables modules and announces server start.
     pub fn start(&self, host: &mut dyn ServerHost, dedicated: bool) {
+        if self.started.swap(true, Ordering::AcqRel) {
+            // Already started; avoid duplicate initialization.
+            return;
+        }
         let logger = self.api.logger();
         let mut config = match config::load_or_create(host) {
             LoadResult::Loaded(config) => {
@@ -141,6 +147,7 @@ impl OverloadRuntime {
 
     /// Disables modules and announces shutdown. SQLite stays open until the process exits.
     pub fn stop(&self, host: &mut dyn ServerHost) {
+        self.started.store(false, Ordering::Release);
         self.registry.disable_all(&self.api);
         self.publish(CoreEvent::ServerStopping);
         self.api.logger().info(host, "stopped");

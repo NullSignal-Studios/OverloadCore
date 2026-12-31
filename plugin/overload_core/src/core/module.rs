@@ -266,7 +266,10 @@ impl ModuleRegistry {
         config: &OverloadConfig,
         name: &str,
     ) -> Result<(), String> {
-        let _guard = self.lifecycle_lock.lock().unwrap();
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.enable_module_inner(api, config, name)
     }
 
@@ -313,7 +316,10 @@ impl ModuleRegistry {
 
     /// Disables a single module idempotently, including dependents.
     pub fn disable_module(&self, api: &OverloadAPI, name: &str) -> Result<(), String> {
-        let _guard = self.lifecycle_lock.lock().unwrap();
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.find(name).is_none() {
             return Err(format!("unknown module `{name}`"));
         }
@@ -357,7 +363,10 @@ impl ModuleRegistry {
         api: &OverloadAPI,
         config: &OverloadConfig,
     ) -> Vec<(&'static str, Result<(), String>)> {
-        let _guard = self.lifecycle_lock.lock().unwrap();
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut results = Vec::with_capacity(self.modules.len());
 
         let (safe_order, cycle_nodes, dependent_nodes) = self.analyze();
@@ -416,7 +425,10 @@ impl ModuleRegistry {
     }
 
     pub fn disable_all(&self, api: &OverloadAPI) {
-        let _guard = self.lifecycle_lock.lock().unwrap();
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for module in self.modules.iter().rev() {
             let mut visited = HashSet::new();
             let _ = self.disable_module_inner(api, module.name(), &mut visited);
@@ -424,8 +436,21 @@ impl ModuleRegistry {
     }
 
     pub fn tick_all(&self, host: &mut dyn ServerHost, api: &OverloadAPI, config: &OverloadConfig) {
-        let _guard = self.lifecycle_lock.lock().unwrap();
-        for module in &self.modules {
+        // Collect enabled modules under the lock, then release it before calling
+        // on_tick callbacks to avoid self-deadlock (e.g. AI API reload from on_tick).
+        let enabled: Vec<&'static dyn OverloadModule> = {
+            let _guard = self
+                .lifecycle_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.modules
+                .iter()
+                .copied()
+                .filter(|m| self.status(m.name()) == ModuleStatus::Enabled)
+                .collect()
+        };
+        for module in enabled {
+            // Re-check status without holding the lock; module may have been disabled.
             if self.status(module.name()) == ModuleStatus::Enabled {
                 module.on_tick(host, api, config);
             }
@@ -439,7 +464,10 @@ impl ModuleRegistry {
         config: &OverloadConfig,
         name: &str,
     ) -> Result<(), String> {
-        let _guard = self.lifecycle_lock.lock().unwrap();
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.reload_module_inner(api, config, name)
     }
 
@@ -451,7 +479,10 @@ impl ModuleRegistry {
         config: &OverloadConfig,
         affected: &[&'static str],
     ) -> Vec<(&'static str, Result<(), String>)> {
-        let _guard = self.lifecycle_lock.lock().unwrap();
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.reload_affected_inner(api, config, affected)
     }
 
@@ -649,7 +680,10 @@ impl ModuleRegistry {
         config: &OverloadConfig,
         except: &str,
     ) -> Vec<(&'static str, Result<(), String>)> {
-        let _guard = self.lifecycle_lock.lock().unwrap();
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let affected: Vec<&'static str> = self
             .modules
             .iter()
