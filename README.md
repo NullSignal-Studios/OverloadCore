@@ -1,4 +1,4 @@
-# OverloadCore v1.4.0
+# OverloadCore v1.4.1
 
 > Russian version: [README.ru.md](README.ru.md)
 
@@ -100,10 +100,11 @@ v1.4.0 additions:
 
 - `locale = "en"` — default locale for console/logs/system messages and new players (`en`/`ru`).
   Personal `/locale <code>` is stored in `player_locale` and takes priority.
-- `[updates]` — `check_enabled`, `repo`, `channel` (`stable`/`prerelease`), `check_interval_hours`,
-  `notify_admins_on_join`. Async GitHub Releases check; on a new version the console gets one notice,
-  admins with `overload.admin.update` are notified on join, and `/api/v1/status` reports
-  `update_available`.
+- `[updates]` — `check_enabled` (default true), `repo`, `channel` (`stable`/`prerelease`), `check_interval_hours`
+  (default 12). The plugin contacts GitHub every 12 hours to check for updates (enabled by default,
+  `[updates] check_enabled`). On a new version the console gets one notice, admins with
+  `overload.admin.update` are notified on join, and `/api/v1/status` reports `update_available`.
+  `/overload update` downloads the new build from GitHub Releases.
 
 ## Network and security
 

@@ -3,6 +3,15 @@
 All notable changes to OverloadCore. Format based on Keep a Changelog; versions follow SemVer.
 Public SDK contract is described in [docs/API_SDK.md](docs/API_SDK.md).
 
+## [1.4.1] - 2026-12-31
+
+### Fixed
+
+- `map/web.rs`: inlined `web_index.html` as a raw string literal (`INDEX_HTML`), removing the
+  external file dependency so `.hmod` builds are self-contained.
+- README/docs: documented the 12-hour GitHub update check (`[updates] check_enabled`) and the
+  `/overload update` command that downloads new builds from GitHub Releases.
+
 ## [1.4.0] - 2026-12-30
 
 ### Added
