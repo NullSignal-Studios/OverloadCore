@@ -51,6 +51,13 @@ pub struct ModuleRegistry {
 
 impl ModuleRegistry {
     pub fn new(modules: Vec<&'static dyn crate::core::module::OverloadModule>) -> Self {
+        // Check duplicate names.
+        let mut seen = HashSet::new();
+        for module in &modules {
+            if !seen.insert(module.name()) {
+                panic!("duplicate module name: {}", module.name());
+            }
+        }
         let mut statuses = HashMap::new();
         let mut cleanup = HashMap::new();
         for module in &modules {
@@ -232,12 +239,14 @@ impl ModuleRegistry {
             }
         }
 
-        let cycle_nodes: Vec<usize> = cyclic.iter().copied().collect();
-        let dependent_nodes: Vec<usize> = affected
+        let mut cycle_nodes: Vec<usize> = cyclic.iter().copied().collect();
+        cycle_nodes.sort();
+        let mut dependent_nodes: Vec<usize> = affected
             .iter()
             .copied()
             .filter(|i| !cyclic.contains(i))
             .collect();
+        dependent_nodes.sort();
 
         (safe_order, cycle_nodes, dependent_nodes)
     }
@@ -324,12 +333,13 @@ impl ModuleRegistry {
         if visited.contains(name) {
             return Ok(());
         }
-        if self.status(name) == ModuleStatus::Disabled {
-            return Ok(());
-        }
         visited.insert(name);
+        // Disable dependents first, even if this module is already disabled.
         for dependent in self.dependents_of(name) {
             let _ = self.disable_module_inner(api, dependent, visited);
+        }
+        if self.status(name) == ModuleStatus::Disabled {
+            return Ok(());
         }
         if self.cleanup_required(name) {
             if let Some(module) = self.find(name) {
@@ -388,9 +398,6 @@ impl ModuleRegistry {
 
         for &index in &safe_order {
             let module = self.modules[index];
-            if self.status(module.name()) == ModuleStatus::Failed {
-                continue;
-            }
             let outcome = self.enable_module_inner(api, config, module.name());
             results.push((module.name(), outcome));
         }
@@ -433,57 +440,7 @@ impl ModuleRegistry {
         name: &str,
     ) -> Result<(), String> {
         let _guard = self.lifecycle_lock.lock().unwrap();
-        if self.find(name).is_none() {
-            return Err(format!("unknown module `{name}`"));
-        }
-        if let Some(error) = self.dependency_error(self.find(name).unwrap()) {
-            for dependent in self.dependents_of(name) {
-                let mut visited = HashSet::new();
-                let _ = self.disable_module_inner(api, dependent, &mut visited);
-            }
-            if self.cleanup_required(name) {
-                if let Some(module) = self.find(name) {
-                    module.on_disable(api);
-                }
-                self.set_cleanup_required(name, false);
-            }
-            self.set_status(name, ModuleStatus::Failed);
-            return Err(error);
-        }
-        if self.status(name) == ModuleStatus::Enabled && self.cleanup_required(name) {
-            if let Some(module) = self.find(name) {
-                module.on_disable(api);
-            }
-            self.set_cleanup_required(name, false);
-        }
-        let module = self.find(name).unwrap();
-        let outcome = module.on_enable(api, config);
-        match outcome {
-            Ok(()) => {
-                self.set_status(module.name(), ModuleStatus::Enabled);
-                self.set_cleanup_required(module.name(), true);
-                Ok(())
-            }
-            Err(error) => {
-                if self.cleanup_required(name) {
-                    if let Some(module) = self.find(name) {
-                        module.on_disable(api);
-                    }
-                    self.set_cleanup_required(name, false);
-                }
-                // Always attempt cleanup after failed enable.
-                if let Some(module) = self.find(name) {
-                    module.on_disable(api);
-                }
-                self.set_status(name, ModuleStatus::Failed);
-                self.set_cleanup_required(name, false);
-                for dependent in self.dependents_of(name) {
-                    let mut visited = HashSet::new();
-                    let _ = self.disable_module_inner(api, dependent, &mut visited);
-                }
-                Err(error)
-            }
-        }
+        self.reload_module_inner(api, config, name)
     }
 
     /// Reloads only the modules affected by a set of changed config sections,
@@ -495,6 +452,15 @@ impl ModuleRegistry {
         affected: &[&'static str],
     ) -> Vec<(&'static str, Result<(), String>)> {
         let _guard = self.lifecycle_lock.lock().unwrap();
+        self.reload_affected_inner(api, config, affected)
+    }
+
+    fn reload_affected_inner(
+        &self,
+        api: &OverloadAPI,
+        config: &OverloadConfig,
+        affected: &[&'static str],
+    ) -> Vec<(&'static str, Result<(), String>)> {
         let mut to_reload: Vec<&'static str> = Vec::new();
         let mut unknown: Vec<&'static str> = Vec::new();
         for name in affected {
@@ -520,10 +486,21 @@ impl ModuleRegistry {
                 }
             }
         }
-        let order = self
+
+        // Remember original states.
+        let original_states: HashMap<&'static str, ModuleStatus> =
+            to_reload.iter().map(|n| (*n, self.status(n))).collect();
+
+        // Determine topological order for the affected group.
+        let full_order = self
             .topological_order()
             .map(|o| o)
             .unwrap_or_else(|(partial, _, _)| partial);
+        let group_order: Vec<usize> = full_order
+            .into_iter()
+            .filter(|&i| to_reload.contains(&self.modules[i].name()))
+            .collect();
+
         let mut results = Vec::new();
         for unknown_name in &unknown {
             results.push((
@@ -531,21 +508,72 @@ impl ModuleRegistry {
                 Err(format!("unknown module `{unknown_name}`")),
             ));
         }
-        for &index in &order {
+
+        // Disable active group in reverse topological order.
+        for &index in group_order.iter().rev() {
             let name = self.modules[index].name();
-            if to_reload.contains(&name) {
-                let outcome = self.reload_module_inner(api, config, name);
-                results.push((name, outcome));
+            if original_states.get(name).copied() == Some(ModuleStatus::Enabled)
+                && self.cleanup_required(name)
+            {
+                if let Some(module) = self.find(name) {
+                    module.on_disable(api);
+                }
+                self.set_cleanup_required(name, false);
+                self.set_status(name, ModuleStatus::Disabled);
             }
         }
-        for name in &to_reload {
-            if !results.iter().any(|(n, _)| n == name) {
-                if let Some(module) = self.find(name) {
-                    let outcome = self.reload_module_inner(api, config, module.name());
-                    results.push((module.name(), outcome));
+
+        // Enable originally active group in topological order.
+        for &index in &group_order {
+            let name = self.modules[index].name();
+            if original_states.get(name).copied() != Some(ModuleStatus::Enabled) {
+                continue;
+            }
+            if let Some(error) = self.dependency_error(self.find(name).unwrap()) {
+                // disable dependents
+                for dependent in self.dependents_of(name) {
+                    let mut visited = HashSet::new();
+                    let _ = self.disable_module_inner(api, dependent, &mut visited);
+                }
+                if self.cleanup_required(name) {
+                    if let Some(module) = self.find(name) {
+                        module.on_disable(api);
+                    }
+                    self.set_cleanup_required(name, false);
+                }
+                self.set_status(name, ModuleStatus::Failed);
+                results.push((name, Err(error)));
+                continue;
+            }
+            let module = self.find(name).unwrap();
+            let outcome = module.on_enable(api, config);
+            match outcome {
+                Ok(()) => {
+                    self.set_status(module.name(), ModuleStatus::Enabled);
+                    self.set_cleanup_required(module.name(), true);
+                    results.push((name, Ok(())));
+                }
+                Err(error) => {
+                    if self.cleanup_required(name) {
+                        if let Some(module) = self.find(name) {
+                            module.on_disable(api);
+                        }
+                        self.set_cleanup_required(name, false);
+                    }
+                    if let Some(module) = self.find(name) {
+                        module.on_disable(api);
+                    }
+                    self.set_status(name, ModuleStatus::Failed);
+                    self.set_cleanup_required(name, false);
+                    for dependent in self.dependents_of(name) {
+                        let mut visited = HashSet::new();
+                        let _ = self.disable_module_inner(api, dependent, &mut visited);
+                    }
+                    results.push((name, Err(error)));
                 }
             }
         }
+
         results
     }
 
@@ -572,12 +600,19 @@ impl ModuleRegistry {
             self.set_status(name, ModuleStatus::Failed);
             return Err(error);
         }
+        // Disabled modules stay disabled.
+        if self.status(name) == ModuleStatus::Disabled {
+            return Ok(());
+        }
+
+        // If currently active, disable first.
         if self.status(name) == ModuleStatus::Enabled && self.cleanup_required(name) {
             if let Some(module) = self.find(name) {
                 module.on_disable(api);
             }
             self.set_cleanup_required(name, false);
         }
+
         let module = self.find(name).unwrap();
         let outcome = module.on_enable(api, config);
         match outcome {
@@ -615,15 +650,16 @@ impl ModuleRegistry {
         except: &str,
     ) -> Vec<(&'static str, Result<(), String>)> {
         let _guard = self.lifecycle_lock.lock().unwrap();
-        let mut results = Vec::with_capacity(self.modules.len());
-        for module in &self.modules {
-            let name = module.name();
-            if name == except {
-                results.push((name, Ok(())));
-                continue;
-            }
-            let outcome = self.reload_module_inner(api, config, name);
-            results.push((name, outcome));
+        let affected: Vec<&'static str> = self
+            .modules
+            .iter()
+            .map(|m| m.name())
+            .filter(|name| *name != except)
+            .collect();
+        let mut results = self.reload_affected_inner(api, config, &affected);
+        // Ensure excluded module appears as untouched.
+        if !results.iter().any(|(name, _)| *name == except) {
+            results.push((except, Ok(())));
         }
         results
     }
@@ -633,6 +669,7 @@ impl ModuleRegistry {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     struct TestModule {
         name: &'static str,
@@ -641,6 +678,7 @@ mod tests {
         enable_calls: AtomicUsize,
         disable_calls: AtomicUsize,
         cleanup_on_disable: AtomicUsize,
+        order_log: Option<Arc<Mutex<Vec<&'static str>>>>,
     }
 
     impl TestModule {
@@ -652,6 +690,23 @@ mod tests {
                 enable_calls: AtomicUsize::new(0),
                 disable_calls: AtomicUsize::new(0),
                 cleanup_on_disable: AtomicUsize::new(0),
+                order_log: None,
+            }
+        }
+
+        fn with_order(
+            name: &'static str,
+            deps: &'static [&'static str],
+            order_log: Arc<Mutex<Vec<&'static str>>>,
+        ) -> Self {
+            Self {
+                name,
+                deps,
+                enable_result: AtomicBool::new(true),
+                enable_calls: AtomicUsize::new(0),
+                disable_calls: AtomicUsize::new(0),
+                cleanup_on_disable: AtomicUsize::new(0),
+                order_log: Some(order_log),
             }
         }
     }
@@ -909,18 +964,32 @@ mod tests {
 
     #[test]
     fn disable_order_dependent_before_dependency() {
-        let dep = Box::leak(Box::new(TestModule::ok("dep", &[])));
-        let child = Box::leak(Box::new(TestModule::ok("child", &["dep"])));
+        let order_log = Arc::new(Mutex::new(Vec::new()));
+        let dep = Box::leak(Box::new(TestModule::with_order(
+            "dep",
+            &[],
+            order_log.clone(),
+        )));
+        let child = Box::leak(Box::new(TestModule::with_order(
+            "child",
+            &["dep"],
+            order_log.clone(),
+        )));
         let registry = ModuleRegistry::new(vec![dep, child]);
         let api = OverloadAPI::new();
         let config = OverloadConfig::default();
         registry.enable_all(&api, &config);
+        if let Ok(mut log) = order_log.lock() {
+            log.clear();
+        }
         registry.disable_module(&api, "dep").unwrap();
         assert_eq!(registry.status("child"), ModuleStatus::Disabled);
         assert_eq!(registry.status("dep"), ModuleStatus::Disabled);
-        // child disabled before dep (child disable_calls incremented)
-        assert!(child.disable_calls.load(Ordering::SeqCst) >= 1);
-        assert!(dep.disable_calls.load(Ordering::SeqCst) >= 1);
+        let order = order_log.lock().unwrap().clone();
+        let child_pos = order.iter().position(|&n| n == "child");
+        let dep_pos = order.iter().position(|&n| n == "dep");
+        assert!(child_pos.is_some() && dep_pos.is_some());
+        assert!(child_pos.unwrap() < dep_pos.unwrap());
     }
 
     #[test]
