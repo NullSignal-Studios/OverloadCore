@@ -652,6 +652,53 @@ mod tests {
         let (affected, pending) = classify_patch(&old, &new, vec!["display".into()]);
         assert!(affected.contains(&"display"));
     }
+
+    #[test]
+    fn ai_api_trusted_audit_path_writes_record() {
+        let api = OverloadAPI::new();
+        let dir = std::env::temp_dir().join("overload_ai_api_audit_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        api.init_storage(&dir).unwrap();
+        let kind = "ai_api_config_patch";
+        let player = Some("token-audit");
+        let detail = "source=ai_api sections=display";
+        api.audit_core(kind, player, detail);
+        let entries = api.storage_service().unwrap().recent_audit(10).unwrap();
+        let entry = entries
+            .iter()
+            .find(|e| e.kind == kind)
+            .expect("audit record");
+        assert_eq!(entry.player.as_deref(), player);
+        assert_eq!(entry.detail, detail);
+    }
+
+    #[test]
+    fn ai_api_trusted_audit_path_preserves_tool_attribution() {
+        let api = OverloadAPI::new();
+        let dir = std::env::temp_dir().join("overload_ai_api_audit_tool_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        api.init_storage(&dir).unwrap();
+        let kind = "ai_api_tool";
+        let player = Some("token-tool");
+        let detail = "source=ai_api tool=display_reload args={} override=false";
+        api.audit_core(kind, player, detail);
+        let entries = api.storage_service().unwrap().recent_audit(10).unwrap();
+        let entry = entries
+            .iter()
+            .find(|e| e.kind == kind)
+            .expect("audit record");
+        assert_eq!(entry.player.as_deref(), player);
+        assert_eq!(entry.detail, detail);
+    }
+
+    #[test]
+    fn ai_api_does_not_call_storage_audit_directly() {
+        let source = include_str!("mod.rs");
+        assert!(!source.contains("db.audit("));
+        assert!(source.contains("api.audit_core("));
+    }
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -1996,22 +2043,20 @@ fn handle_config_patch(
         }
     }
     crate::modules::resync_command_trees_all(host, api);
-    if let Ok(db) = api.storage_service() {
-        let audit_enabled = current_config()
-            .map(|c| c.ai_api.audit_enabled)
-            .unwrap_or(true);
-        if audit_enabled {
-            let keys = patch_object
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(",");
-            let _ = db.audit(
-                "ai_api_config_patch",
-                Some(token_name),
-                &format!("source=ai_api sections={keys}"),
-            );
-        }
+    let audit_enabled = current_config()
+        .map(|c| c.ai_api.audit_enabled)
+        .unwrap_or(true);
+    if audit_enabled {
+        let keys = patch_object
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        api.audit_core(
+            "ai_api_config_patch",
+            Some(token_name),
+            &format!("source=ai_api sections={keys}"),
+        );
     }
     Ok(json!({
         "ok": true,
@@ -2374,7 +2419,7 @@ fn handle_tool(
         .map(|c| c.ai_api.audit_enabled)
         .unwrap_or(true);
     if audit_enabled {
-        let _ = db.audit(
+        api.audit_core(
             "ai_api_tool",
             Some(token_name),
             &format!(
