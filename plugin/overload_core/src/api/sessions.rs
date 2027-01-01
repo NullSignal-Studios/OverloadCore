@@ -15,11 +15,11 @@ pub struct PlayerSession {
     /// Internal network metadata (not part of the public SDK contract; never log/expose it to
     /// addons or map/chat output).
     pub(crate) address: Option<IpAddr>,
-    pub joined_at: Instant,
+    pub(crate) joined_at: Instant,
     pub authenticated: bool,
     pub registered: bool,
-    pub failed_attempts: u32,
-    pub last_attempt_at: Option<Instant>,
+    pub(crate) failed_attempts: u32,
+    pub(crate) last_attempt_at: Option<Instant>,
 }
 
 /// Authorization state exposed to future modules through [`crate::api::OverloadAPI`].
@@ -152,7 +152,8 @@ impl SessionRegistry {
             .read()
             .values()
             .filter(|session| {
-                !session.authenticated && now.saturating_duration_since(session.joined_at) >= timeout
+                !session.authenticated
+                    && now.saturating_duration_since(session.joined_at) >= timeout
             })
             .cloned()
             .collect();

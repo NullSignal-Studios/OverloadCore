@@ -99,6 +99,23 @@ fn economy_mutation_allowed(actor: &Actor, api: &OverloadAPI) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocaleError {
+    InvalidContext,
+    InvalidLocale,
+}
+
+impl std::fmt::Display for LocaleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidContext => f.write_str("invalid context"),
+            Self::InvalidLocale => f.write_str("invalid locale"),
+        }
+    }
+}
+
+impl std::error::Error for LocaleError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditError {
     Forbidden,
     InvalidContext,
@@ -438,9 +455,31 @@ impl OverloadAPI {
     }
 
     /// Stores the player's personal locale preference.
-    pub fn set_player_locale(&self, player: u128, code: &str) -> Result<(), StorageError> {
+    pub(crate) fn set_player_locale_core(
+        &self,
+        player: u128,
+        code: &str,
+    ) -> Result<(), StorageError> {
         let db = self.storage_service()?;
         db.set_player_locale(player, code)
+    }
+
+    /// Public context-authorized locale mutation.
+    pub fn set_player_locale(
+        &self,
+        context: &crate::core::module::ModuleContext,
+        player: u128,
+        code: &str,
+    ) -> Result<(), LocaleError> {
+        let _ = self
+            .validated_module_actor(context)
+            .map_err(|_| LocaleError::InvalidContext)?;
+        // preserve validation
+        if code.trim().is_empty() {
+            return Err(LocaleError::InvalidLocale);
+        }
+        self.set_player_locale_core(player, code)
+            .map_err(|_| LocaleError::InvalidLocale)
     }
 
     /// Locales shipped with this build.
@@ -1442,8 +1481,13 @@ impl<'a> LocaleApi<'a> {
         self.api.player_locale(player)
     }
 
-    pub fn set_player_locale(&self, player: u128, code: &str) -> Result<(), StorageError> {
-        self.api.set_player_locale(player, code)
+    pub fn set_player_locale(
+        &self,
+        context: &crate::core::module::ModuleContext,
+        player: u128,
+        code: &str,
+    ) -> Result<(), LocaleError> {
+        self.api.set_player_locale(context, player, code)
     }
 
     pub fn available_locales(&self) -> &'static [&'static str] {
@@ -2329,6 +2373,95 @@ mod economy_auth_tests {
             let _ = std::fs::create_dir_all(&dir);
             api.init_storage(&dir).unwrap();
             api.audit_core("k", None, "d");
+        }
+    }
+    #[cfg(test)]
+    mod players_locale_auth_tests {
+        use super::*;
+        use crate::core::config::{CapabilityGrant, OverloadConfig};
+        use crate::core::module::{ModuleRegistry, tests::TestModule};
+
+        fn granted_config(caps: &[&str]) -> OverloadConfig {
+            let mut config = OverloadConfig::default();
+            config.capabilities.grants.push(CapabilityGrant {
+                module: "alpha".into(),
+                capabilities: caps.iter().map(|s| s.to_string()).collect(),
+            });
+            config
+        }
+
+        #[test]
+        fn locale_pending_rejected() {
+            let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
+            let registry = std::sync::Arc::new(ModuleRegistry::new(vec![module]));
+            let api = OverloadAPI::new();
+            let config = OverloadConfig::default();
+            let grants = registry.resolve_grants("alpha", &config);
+            let ctx = registry.create_context("alpha", grants).unwrap();
+            assert!(api.set_player_locale(&ctx, 1, "en").is_err());
+        }
+
+        #[test]
+        fn locale_invalidated_rejected() {
+            let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
+            let registry = std::sync::Arc::new(ModuleRegistry::new(vec![module]));
+            let api = OverloadAPI::new();
+            let config = OverloadConfig::default();
+            assert!(registry.enable_module(&api, &config, "alpha").is_ok());
+            let ctx = registry.context_for_module(module).unwrap();
+            registry.disable_module(&api, "alpha").unwrap();
+            assert!(api.set_player_locale(&ctx, 1, "en").is_err());
+        }
+
+        #[test]
+        fn locale_stale_rejected() {
+            let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
+            let registry = std::sync::Arc::new(ModuleRegistry::new(vec![module]));
+            let api = OverloadAPI::new();
+            let config = OverloadConfig::default();
+            assert!(registry.enable_module(&api, &config, "alpha").is_ok());
+            let old_ctx = registry.context_for_module(module).unwrap();
+            assert!(registry.reload_module(&api, &config, "alpha").is_ok());
+            assert!(api.set_player_locale(&old_ctx, 1, "en").is_err());
+        }
+
+        #[test]
+        fn locale_valid_context_works() {
+            let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
+            let registry = std::sync::Arc::new(ModuleRegistry::new(vec![module]));
+            let api = OverloadAPI::new();
+            let config = OverloadConfig::default();
+            assert!(registry.enable_module(&api, &config, "alpha").is_ok());
+            let ctx = registry.context_for_module(module).unwrap();
+            let dir = std::env::temp_dir().join("overload_locale_test");
+            let _ = std::fs::create_dir_all(&dir);
+            api.init_storage(&dir).unwrap();
+            assert!(api.set_player_locale(&ctx, 1, "en").is_ok());
+            assert_eq!(api.player_locale(1), Some("en".into()));
+        }
+
+        #[test]
+        fn locale_invalid_code_rejected() {
+            let module = Box::leak(Box::new(TestModule::ok("alpha", &[])));
+            let registry = std::sync::Arc::new(ModuleRegistry::new(vec![module]));
+            let api = OverloadAPI::new();
+            let config = OverloadConfig::default();
+            assert!(registry.enable_module(&api, &config, "alpha").is_ok());
+            let ctx = registry.context_for_module(module).unwrap();
+            let dir = std::env::temp_dir().join("overload_locale_invalid");
+            let _ = std::fs::create_dir_all(&dir);
+            api.init_storage(&dir).unwrap();
+            assert!(api.set_player_locale(&ctx, 1, "").is_err());
+        }
+
+        #[test]
+        fn core_trusted_locale_works() {
+            let api = OverloadAPI::new();
+            let dir = std::env::temp_dir().join("overload_locale_core");
+            let _ = std::fs::create_dir_all(&dir);
+            api.init_storage(&dir).unwrap();
+            assert!(api.set_player_locale_core(2, "ru").is_ok());
+            assert_eq!(api.player_locale(2), Some("ru".into()));
         }
     }
 }
