@@ -22,6 +22,7 @@ use crate::{
         text::{colored, plain},
     },
     core::{
+        auth::{Actor, Target, actor_from_command_source, trusted_core_actor},
         config::{OverloadConfig, WealthTaxConfig},
         module::OverloadModule,
     },
@@ -113,7 +114,10 @@ fn run_wealth_tax(host: &mut dyn ServerHost, api: &OverloadAPI) {
         if !exempt_permission.is_empty() && api.has_permission(uuid, &exempt_permission) {
             continue;
         }
-        let Some((_min_cents, percent)) = tiers.iter().rev().find(|(min_cents, _)| balance > *min_cents)
+        let Some((_min_cents, percent)) = tiers
+            .iter()
+            .rev()
+            .find(|(min_cents, _)| balance > *min_cents)
         else {
             continue;
         };
@@ -122,7 +126,12 @@ fn run_wealth_tax(host: &mut dyn ServerHost, api: &OverloadAPI) {
         if tax <= 0 {
             continue;
         }
-        match api.withdraw(uuid, tax, "wealth_tax") {
+        match api.withdraw_with_actor(
+            &trusted_core_actor(),
+            &Target::player(uuid),
+            tax,
+            "wealth_tax",
+        ) {
             Ok(_) => {
                 charged += 1;
                 total_cents = total_cents.saturating_add(tax);
@@ -134,7 +143,7 @@ fn run_wealth_tax(host: &mut dyn ServerHost, api: &OverloadAPI) {
         api.logger().warn(host, format!("wealth_tax: {error}"));
     }
     if charged > 0 {
-        api.audit(
+        api.audit_core(
             "wealth_tax",
             None,
             &format!("accounts={charged} total_cents={total_cents}"),
@@ -165,7 +174,23 @@ impl OverloadModule for EconomyModule {
         "economy"
     }
 
-    fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+    fn required_capabilities(&self) -> &'static [crate::core::module::Capability] {
+        &[
+            crate::core::module::Capability::CoreAuditWrite,
+            crate::core::module::Capability::EconomyRead,
+            crate::core::module::Capability::EconomyModify,
+        ]
+    }
+
+    fn is_config_enabled(&self, config: &crate::core::config::OverloadConfig) -> bool {
+        config.economy.enabled
+    }
+
+    fn on_enable(
+        &self,
+        api: &OverloadAPI,
+        config: &crate::core::config::OverloadConfig,
+    ) -> Result<(), String> {
         if !config.economy.enabled {
             ENABLED.store(false, Ordering::Relaxed);
             let mut wealth = wealth_state();
@@ -191,7 +216,7 @@ impl OverloadModule for EconomyModule {
         &self,
         host: &mut dyn ServerHost,
         api: &OverloadAPI,
-        _config: &OverloadConfig,
+        _config: &crate::core::config::OverloadConfig,
     ) {
         if !is_enabled() {
             return;
@@ -252,7 +277,10 @@ fn player_target_arg(
     invocation: &CommandInvocation,
     name: &str,
 ) -> Option<(u128, String)> {
-    let argument = invocation.arguments.iter().find(|argument| argument.name == name)?;
+    let argument = invocation
+        .arguments
+        .iter()
+        .find(|argument| argument.name == name)?;
     match &argument.value {
         CommandArgumentValue::Player(player) => {
             let uuid = player.uuid();
@@ -334,6 +362,7 @@ pub(crate) fn parse_cents(raw: &str, allow_zero: bool) -> Result<i64, String> {
 
 fn economy_error(error: EconomyError) -> String {
     match error {
+        EconomyError::Forbidden => "Недостаточно прав.".into(),
         EconomyError::InvalidAmount => "Сумма должна быть больше нуля.".into(),
         EconomyError::SameAccount => "Нельзя переводить деньги самому себе.".into(),
         EconomyError::InsufficientFunds => "Недостаточно средств.".into(),
@@ -352,9 +381,7 @@ fn player_uuid(source: &CommandSource) -> Option<u128> {
 fn is_economy_admin(api: &OverloadAPI, source: &CommandSource) -> bool {
     match source {
         CommandSource::Console { .. } => true,
-        CommandSource::Player { player, .. } => {
-            api.has_permission(player.uuid(), ECO_ADMIN_NODE)
-        }
+        CommandSource::Player { player, .. } => api.has_permission(player.uuid(), ECO_ADMIN_NODE),
         _ => false,
     }
 }
@@ -368,12 +395,7 @@ pub fn run_mod_command(
         return Flow::Continue;
     };
     let root = root.to_ascii_lowercase();
-    if !is_enabled()
-        && matches!(
-            root.as_str(),
-            "bal" | "balance" | "pay" | "eco" | "baltop"
-        )
-    {
+    if !is_enabled() && matches!(root.as_str(), "bal" | "balance" | "pay" | "eco" | "baltop") {
         let _ = host
             .commands()
             .feedback(colored("Модуль economy отключён в конфигурации.", "red"));
@@ -414,7 +436,7 @@ fn handle_balance(
     } else {
         return vec![plain("Использование: /bal [player]")];
     };
-    let balance = api.format_balance(api.get_balance(target_uuid));
+    let balance = api.format_balance(api.get_balance_unchecked(target_uuid));
     if explicit.is_some() {
         vec![green(format!("Баланс {target_name}: {balance}"))]
     } else {
@@ -451,7 +473,14 @@ fn handle_pay(
         Ok(cents) => cents,
         Err(error) => return vec![red(error)],
     };
-    match api.transfer(from_uuid, to_uuid, cents, "pay") {
+    let actor = actor_from_command_source(source).unwrap_or_else(trusted_core_actor);
+    match api.transfer_with_actor(
+        &actor,
+        &Target::player(from_uuid),
+        &Target::player(to_uuid),
+        cents,
+        "pay",
+    ) {
         Ok(()) => {
             let sender_name = api
                 .sessions()
@@ -467,7 +496,7 @@ fn handle_pay(
                     )),
                 );
             }
-            let balance = api.format_balance(api.get_balance(from_uuid));
+            let balance = api.format_balance(api.get_balance_unchecked(from_uuid));
             vec![green(format!(
                 "Переведено {to_name}: {}. Ваш баланс: {balance}.",
                 api.format_balance(cents)
@@ -494,17 +523,13 @@ fn handle_eco(
         .map(|literal| literal.to_ascii_lowercase())
         .find(|literal| matches!(literal.as_str(), "give" | "take" | "set"));
     let Some(action) = action else {
-        return vec![plain(
-            "Использование: /eco give|take|set <player> <amount>",
-        )];
+        return vec![plain("Использование: /eco give|take|set <player> <amount>")];
     };
     let (Some(target_name), Some(amount_raw)) = (
         word_arg(invocation, "player"),
         word_arg(invocation, "amount"),
     ) else {
-        return vec![plain(
-            "Использование: /eco give|take|set <player> <amount>",
-        )];
+        return vec![plain("Использование: /eco give|take|set <player> <amount>")];
     };
     let Some((uuid, name)) = api.resolve_player(host, target_name) else {
         return vec![red(format!("Игрок {target_name} не найден."))];
@@ -514,10 +539,11 @@ fn handle_eco(
         Ok(cents) => cents,
         Err(error) => return vec![red(error)],
     };
+    let actor = actor_from_command_source(source).unwrap_or_else(trusted_core_actor);
     let result = match action.as_str() {
-        "give" => api.deposit(uuid, cents, "eco give"),
-        "take" => api.withdraw(uuid, cents, "eco take"),
-        _ => api.set_balance(uuid, cents, "eco set"),
+        "give" => api.deposit_with_actor(&actor, &Target::player(uuid), cents, "eco give"),
+        "take" => api.withdraw_with_actor(&actor, &Target::player(uuid), cents, "eco take"),
+        _ => api.set_balance_with_actor(&actor, &Target::player(uuid), cents, "eco set"),
     };
     match result {
         Ok(balance) => {
@@ -537,7 +563,7 @@ fn handle_eco(
 }
 
 fn handle_baltop(api: &OverloadAPI) -> Vec<Text> {
-    let entries = api.top_balances(10);
+    let entries = api.top_balances_unchecked(10);
     if entries.is_empty() {
         return vec![yellow("Топ балансов пуст.")];
     }

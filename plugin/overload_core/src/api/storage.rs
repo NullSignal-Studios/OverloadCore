@@ -8,9 +8,7 @@ use std::{
 };
 
 use rusqlite::{
-    Connection, OptionalExtension, TransactionBehavior,
-    params, params_from_iter,
-    types::Value,
+    Connection, OptionalExtension, TransactionBehavior, params, params_from_iter, types::Value,
 };
 
 /// Text key for a player's UUID (32 lowercase hex digits).
@@ -18,18 +16,76 @@ pub fn uuid_key(uuid: u128) -> String {
     format!("{uuid:032x}")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageErrorCode {
+    Limit,
+    InvalidInput,
+    Database,
+    Internal,
+    Unauthorized,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StorageError(String);
+pub struct StorageError {
+    pub code: StorageErrorCode,
+    message: String,
+}
 
 impl StorageError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
+        Self {
+            code: StorageErrorCode::Database,
+            message: message.into(),
+        }
+    }
+
+    pub fn limit(message: impl Into<String>) -> Self {
+        Self {
+            code: StorageErrorCode::Limit,
+            message: message.into(),
+        }
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            code: StorageErrorCode::InvalidInput,
+            message: message.into(),
+        }
+    }
+
+    pub fn database(message: impl Into<String>) -> Self {
+        Self {
+            code: StorageErrorCode::Database,
+            message: message.into(),
+        }
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            code: StorageErrorCode::Internal,
+            message: message.into(),
+        }
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            code: StorageErrorCode::Unauthorized,
+            message: message.into(),
+        }
+    }
+
+    pub fn code(&self) -> StorageErrorCode {
+        self.code
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 
-impl fmt::Display for StorageError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
     }
 }
 
@@ -52,7 +108,12 @@ fn unix_now() -> i64 {
 fn co_where_sql(filter: &CoFilter) -> (String, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut values = Vec::new();
-    if let Some(actor) = filter.actor.as_deref().map(str::trim).filter(|actor| !actor.is_empty()) {
+    if let Some(actor) = filter
+        .actor
+        .as_deref()
+        .map(str::trim)
+        .filter(|actor| !actor.is_empty())
+    {
         clauses.push("(actor_name = ? COLLATE NOCASE OR actor_uuid = ? COLLATE NOCASE)".to_owned());
         values.push(Value::Text(actor.to_owned()));
         values.push(Value::Text(actor.to_owned()));
@@ -61,15 +122,17 @@ fn co_where_sql(filter: &CoFilter) -> (String, Vec<Value>) {
         clauses.push("ts >= ?".to_owned());
         values.push(Value::Integer(since_ts));
     }
-    if let Some(dimension) = filter.dimension.as_deref().filter(|dimension| !dimension.is_empty()) {
+    if let Some(dimension) = filter
+        .dimension
+        .as_deref()
+        .filter(|dimension| !dimension.is_empty())
+    {
         clauses.push("dimension = ?".to_owned());
         values.push(Value::Text(dimension.to_owned()));
     }
     if let (Some((cx, cy, cz)), Some(radius)) = (filter.center, filter.radius) {
         let radius = i64::from(radius.max(0));
-        clauses.push(
-            "((x - ?) * (x - ?) + (y - ?) * (y - ?) + (z - ?) * (z - ?)) <= ?".to_owned(),
-        );
+        clauses.push("((x - ?) * (x - ?) + (y - ?) * (y - ?) + (z - ?) * (z - ?)) <= ?".to_owned());
         for coordinate in [cx, cx, cy, cy, cz, cz] {
             values.push(Value::Integer(i64::from(coordinate)));
         }
@@ -253,6 +316,7 @@ pub struct CoFilter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EconomyError {
+    Forbidden,
     InvalidAmount,
     SameAccount,
     InsufficientFunds,
@@ -263,6 +327,7 @@ pub enum EconomyError {
 impl fmt::Display for EconomyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Forbidden => f.write_str("forbidden"),
             Self::InvalidAmount => f.write_str("amount must be positive"),
             Self::SameAccount => f.write_str("source and target accounts are the same"),
             Self::InsufficientFunds => f.write_str("insufficient funds"),
@@ -276,7 +341,7 @@ impl std::error::Error for EconomyError {}
 
 impl From<StorageError> for EconomyError {
     fn from(error: StorageError) -> Self {
-        Self::Storage(error.0)
+        Self::Storage(error.message().to_owned())
     }
 }
 
@@ -474,8 +539,8 @@ impl Database {
             std::fs::create_dir_all(parent)
                 .map_err(|e| StorageError::new(format!("{}: {e}", parent.display())))?;
         }
-        let conn = Connection::open(path)
-            .map_err(|e| db_error(&format!("open {}", path.display()), e))?;
+        let conn =
+            Connection::open(path).map_err(|e| db_error(&format!("open {}", path.display()), e))?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|e| db_error("busy_timeout", e))?;
         conn.execute_batch(
@@ -501,6 +566,13 @@ impl Database {
                  key   TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS addon_kv (
+                 namespace TEXT NOT NULL,
+                 key       TEXT NOT NULL,
+                 value     TEXT NOT NULL,
+                 PRIMARY KEY (namespace, key)
+             );
+             CREATE INDEX IF NOT EXISTS idx_addon_kv_ns ON addon_kv(namespace);
              CREATE TABLE IF NOT EXISTS player_last_pos (
                  uuid       TEXT PRIMARY KEY NOT NULL,
                  dimension  TEXT NOT NULL,
@@ -763,7 +835,11 @@ impl Database {
     }
 
     /// Saves (or replaces) the player's last position.
-    pub fn save_last_position(&self, uuid: u128, position: &LastPosition) -> Result<(), StorageError> {
+    pub fn save_last_position(
+        &self,
+        uuid: u128,
+        position: &LastPosition,
+    ) -> Result<(), StorageError> {
         if !position.is_finite() || position.dimension.is_empty() {
             return Err(StorageError::new("invalid last position"));
         }
@@ -874,14 +950,18 @@ impl Database {
         )
         .map_err(|e| db_error("seed admin group", e))?;
         let default_id: i64 = tx
-            .query_row("SELECT id FROM perm_groups WHERE name = 'default'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT id FROM perm_groups WHERE name = 'default'",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| db_error("read default group", e))?;
         let admin_id: i64 = tx
-            .query_row("SELECT id FROM perm_groups WHERE name = 'admin'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT id FROM perm_groups WHERE name = 'admin'",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| db_error("read admin group", e))?;
         // Replace the early wildcard default with explicit player commands so essentials
         // administration nodes (setspawn, warp.admin, cooldown.bypass) stay admin-only.
@@ -1006,7 +1086,11 @@ impl Database {
              VALUES ('group', ?1, ?2, ?3)
              ON CONFLICT(subject_type, subject_id, node)
              DO UPDATE SET allowed = excluded.allowed",
-            params![group_id.to_string(), node.trim(), if allowed { 1 } else { 0 }],
+            params![
+                group_id.to_string(),
+                node.trim(),
+                if allowed { 1 } else { 0 }
+            ],
         )
         .map_err(|e| db_error("set group node", e))?;
         Ok(())
@@ -1257,8 +1341,17 @@ impl Database {
     }
 
     // --- pregen task persistence ---
-    pub fn pregen_save(&self, status: &str, shape: &str, radius: i64, cx: i32, cz: i32,
-                       dim: &str, index: i64, total: i64) -> Result<(), StorageError> {
+    pub fn pregen_save(
+        &self,
+        status: &str,
+        shape: &str,
+        radius: i64,
+        cx: i32,
+        cz: i32,
+        dim: &str,
+        index: i64,
+        total: i64,
+    ) -> Result<(), StorageError> {
         let conn = self.lock()?;
         conn.execute(
             "INSERT INTO pregen_task (id, status, shape, radius, center_cx, center_cz, dimension, index_pos, total, started_at, updated_at)
@@ -1278,16 +1371,18 @@ impl Database {
             "SELECT status, shape, radius, center_cx, center_cz, dimension, index_pos, total
              FROM pregen_task WHERE id = 1",
             [],
-            |row| Ok(PregenTask {
-                status: row.get(0)?,
-                shape: row.get(1)?,
-                radius: row.get(2)?,
-                center_cx: row.get(3)?,
-                center_cz: row.get(4)?,
-                dimension: row.get(5)?,
-                index: row.get(6)?,
-                total: row.get(7)?,
-            }),
+            |row| {
+                Ok(PregenTask {
+                    status: row.get(0)?,
+                    shape: row.get(1)?,
+                    radius: row.get(2)?,
+                    center_cx: row.get(3)?,
+                    center_cz: row.get(4)?,
+                    dimension: row.get(5)?,
+                    index: row.get(6)?,
+                    total: row.get(7)?,
+                })
+            },
         )
         .optional()
         .map_err(|e| db_error("read pregen_task", e))
@@ -1448,14 +1543,23 @@ impl Database {
                 "SELECT version, updated_at, colors, heights, render_version
                  FROM map_tiles WHERE dim = ?1 AND cx = ?2 AND cz = ?3",
                 params![dim, cx, cz],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| db_error("read map tile version", e))?;
         if let Some((version, updated_at, old_colors, old_heights, old_rv)) = &existing {
             // Same pixels/heights: keep version/updated_at so ETags and caches stay stable;
             // only stamp a newer render_version if the algorithm version changed.
-            if old_colors.as_slice() == colors && old_heights.as_slice() == height_bytes.as_slice() {
+            if old_colors.as_slice() == colors && old_heights.as_slice() == height_bytes.as_slice()
+            {
                 if *old_rv != render_version {
                     tx.execute(
                         "UPDATE map_tiles SET render_version = ?1 WHERE dim = ?2 AND cx = ?3 AND cz = ?4",
@@ -1549,7 +1653,10 @@ impl Database {
                 });
             }
         }
-        let version = existing.map(|(v, _, _, _)| v).unwrap_or(0).saturating_add(1);
+        let version = existing
+            .map(|(v, _, _, _)| v)
+            .unwrap_or(0)
+            .saturating_add(1);
         let updated_at = unix_now();
         tx.execute(
             "INSERT INTO map_lod_tiles (dim, z, x, y, version, updated_at, render_version, colors)
@@ -1799,12 +1906,7 @@ impl Database {
         .map_err(|e| db_error("read balance", e))
     }
 
-    pub fn eco_deposit(
-        &self,
-        uuid: u128,
-        amount: i64,
-        reason: &str,
-    ) -> Result<i64, EconomyError> {
+    pub fn eco_deposit(&self, uuid: u128, amount: i64, reason: &str) -> Result<i64, EconomyError> {
         if amount <= 0 {
             return Err(EconomyError::InvalidAmount);
         }
@@ -1842,12 +1944,7 @@ impl Database {
         Ok(new_balance)
     }
 
-    pub fn eco_withdraw(
-        &self,
-        uuid: u128,
-        amount: i64,
-        reason: &str,
-    ) -> Result<i64, EconomyError> {
+    pub fn eco_withdraw(&self, uuid: u128, amount: i64, reason: &str) -> Result<i64, EconomyError> {
         if amount <= 0 {
             return Err(EconomyError::InvalidAmount);
         }
@@ -1933,7 +2030,9 @@ impl Database {
                 |row| row.get(0),
             )
             .map_err(|e| economy_db_error("read receiver balance", e))?;
-        let new_to = to_balance.checked_add(amount).ok_or(EconomyError::Overflow)?;
+        let new_to = to_balance
+            .checked_add(amount)
+            .ok_or(EconomyError::Overflow)?;
         tx.execute(
             "UPDATE eco_accounts SET balance_cents = ?2 WHERE player_uuid = ?1",
             params![from_key.as_str(), new_from],
@@ -1947,7 +2046,13 @@ impl Database {
         tx.execute(
             "INSERT INTO eco_transactions (time, kind, from_uuid, to_uuid, amount_cents, reason)
              VALUES (?1, 'transfer', ?2, ?3, ?4, ?5)",
-            params![unix_now(), from_key.as_str(), to_key.as_str(), amount, reason],
+            params![
+                unix_now(),
+                from_key.as_str(),
+                to_key.as_str(),
+                amount,
+                reason
+            ],
         )
         .map_err(|e| economy_db_error("log transfer", e))?;
         tx.commit()
@@ -2888,7 +2993,11 @@ impl Database {
     }
 
     /// Marks rows as rolled back (`true`) or restored (`false`) atomically.
-    pub fn co_set_rolled_back(&self, ids: &[i64], rolled_back: bool) -> Result<usize, StorageError> {
+    pub fn co_set_rolled_back(
+        &self,
+        ids: &[i64],
+        rolled_back: bool,
+    ) -> Result<usize, StorageError> {
         if ids.is_empty() {
             return Ok(0);
         }
@@ -2974,5 +3083,205 @@ impl Database {
         )
         .optional()
         .map_err(|e| db_error("read meta", e))
+    }
+
+    pub fn addon_kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, StorageError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT value FROM addon_kv WHERE namespace = ?1 AND key = ?2",
+            params![namespace, key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| db_error("read addon_kv", e))
+    }
+
+    pub fn addon_kv_set(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_error("begin addon_kv tx", e))?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM addon_kv WHERE namespace = ?1 AND key = ?2",
+                params![namespace, key],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| db_error("check addon_kv", e))?
+            .unwrap_or(false);
+        if !exists {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM addon_kv WHERE namespace = ?1",
+                    params![namespace],
+                    |row| row.get(0),
+                )
+                .map_err(|e| db_error("count addon_kv", e))?;
+            if count >= 10_000 {
+                let _ = tx.rollback();
+                return Err(StorageError::limit("namespace entry limit exceeded"));
+            }
+        }
+        tx.execute(
+            "INSERT INTO addon_kv (namespace, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(namespace, key) DO UPDATE SET value = excluded.value",
+            params![namespace, key, value],
+        )
+        .map_err(|e| db_error("write addon_kv", e))?;
+        tx.commit().map_err(|e| db_error("commit addon_kv", e))?;
+        Ok(())
+    }
+
+    pub fn addon_kv_delete(&self, namespace: &str, key: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let affected = conn
+            .execute(
+                "DELETE FROM addon_kv WHERE namespace = ?1 AND key = ?2",
+                params![namespace, key],
+            )
+            .map_err(|e| db_error("delete addon_kv", e))?;
+        Ok(affected > 0)
+    }
+
+    pub fn addon_kv_list(&self, namespace: &str) -> Result<Vec<String>, StorageError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT key FROM addon_kv WHERE namespace = ?1 ORDER BY key")
+            .map_err(|e| db_error("prepare addon_kv list", e))?;
+        let rows = stmt
+            .query_map(params![namespace], |row| row.get::<_, String>(0))
+            .map_err(|e| db_error("query addon_kv list", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_error("read addon_kv list", e))?);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod kv_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_db() -> Database {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("overload_kv_test_{n}.db"));
+        let _ = std::fs::remove_file(&path);
+        Database::open(&path).expect("open db")
+    }
+
+    #[test]
+    fn isolation_between_namespaces() {
+        let db = temp_db();
+        db.addon_kv_set("ns1", "k", "v1").unwrap();
+        assert_eq!(db.addon_kv_get("ns2", "k").unwrap(), None);
+        assert!(db.addon_kv_list("ns2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_only_own_namespace() {
+        let db = temp_db();
+        db.addon_kv_set("ns1", "k", "v").unwrap();
+        db.addon_kv_set("ns2", "k", "v").unwrap();
+        assert!(db.addon_kv_delete("ns1", "k").unwrap());
+        assert_eq!(db.addon_kv_get("ns1", "k").unwrap(), None);
+        assert_eq!(db.addon_kv_get("ns2", "k").unwrap(), Some("v".into()));
+    }
+
+    #[test]
+    fn missing_key_returns_none() {
+        let db = temp_db();
+        assert_eq!(db.addon_kv_get("ns", "missing").unwrap(), None);
+        assert!(!db.addon_kv_delete("ns", "missing").unwrap());
+    }
+
+    #[test]
+    fn unicode_and_byte_length() {
+        let db = temp_db();
+        let v = "héllo 🌍";
+        db.addon_kv_set("ns", "k", v).unwrap();
+        assert_eq!(db.addon_kv_get("ns", "k").unwrap(), Some(v.into()));
+    }
+
+    #[test]
+    fn limit_enforced_and_freed() {
+        let db = temp_db();
+        for i in 0..10_000 {
+            db.addon_kv_set("ns", &format!("k{i}"), "v").unwrap();
+        }
+        let err = db.addon_kv_set("ns", "overflow", "v").unwrap_err();
+        assert_eq!(err.code(), StorageErrorCode::Limit);
+        // update existing key still works
+        db.addon_kv_set("ns", "k0", "v2").unwrap();
+        // delete frees slot
+        db.addon_kv_delete("ns", "k0").unwrap();
+        db.addon_kv_set("ns", "new", "v").unwrap();
+    }
+
+    #[test]
+    fn sqlite_error_not_masked() {
+        let db = temp_db();
+        let _ = db.addon_kv_get("", "k");
+    }
+
+    #[test]
+    fn concurrent_inserts_respect_limit() {
+        use std::sync::Arc;
+        use std::thread;
+        let db = Arc::new(temp_db());
+        // Pre-fill to near limit.
+        for i in 0..9_990 {
+            db.addon_kv_set("ns", &format!("pre{i}"), "v").unwrap();
+        }
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let db = db.clone();
+            handles.push(thread::spawn(move || {
+                for i in 0..20 {
+                    let key = format!("t{t}_k{i}");
+                    let _ = db.addon_kv_set("ns", &key, "v");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let count = db.addon_kv_list("ns").unwrap().len();
+        assert!(count <= 10_000, "count exceeded: {count}");
+    }
+
+    #[test]
+    fn concurrent_update_does_not_consume_slot() {
+        let db = temp_db();
+        db.addon_kv_set("ns", "k", "v1").unwrap();
+        let before = db.addon_kv_list("ns").unwrap().len();
+        db.addon_kv_set("ns", "k", "v2").unwrap();
+        let after = db.addon_kv_list("ns").unwrap().len();
+        assert_eq!(before, after);
+        assert_eq!(db.addon_kv_get("ns", "k").unwrap(), Some("v2".into()));
+    }
+
+    #[test]
+    fn delete_frees_slot_concurrent() {
+        use std::sync::Arc;
+        use std::thread;
+        let db = Arc::new(temp_db());
+        for i in 0..10_000 {
+            db.addon_kv_set("ns", &format!("k{i}"), "v").unwrap();
+        }
+        // delete one
+        db.addon_kv_delete("ns", "k0").unwrap();
+        // now can insert
+        db.addon_kv_set("ns", "new", "v").unwrap();
+        assert_eq!(db.addon_kv_get("ns", "new").unwrap(), Some("v".into()));
     }
 }

@@ -13,8 +13,9 @@ use std::{
 };
 
 use mod_api::{
-    BlockChangedByEvent, Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow, Heightmap,
-    HostBlockStates, LevelHost, RegisterCommandsEvent, RunModCommandEvent, ServerHost, Text, TextHover,
+    BlockChangedByEvent, Command, CommandArgumentValue, CommandInvocation, CommandSource, Flow,
+    Heightmap, HostBlockStates, LevelHost, RegisterCommandsEvent, RunModCommandEvent, ServerHost,
+    Text, TextHover,
     text::{TextClick, TextStyle},
 };
 use serde_json::{Value, json};
@@ -25,9 +26,10 @@ mod web;
 
 use crate::{
     api::{
-        MapMarker, MapRegion, OverloadAPI, uuid_key,
+        MapMarker, MapRegion, OverloadAPI,
         storage::MapTileRow,
         text::{colored, plain},
+        uuid_key,
     },
     core::{
         config::{MapConfig, OverloadConfig},
@@ -122,11 +124,12 @@ pub fn water_color(rgba: [u8; 4], depth: i32) -> [u8; 4] {
     let t = ((depth.clamp(1, 24) - 1) as f32 / 23.0).clamp(0.0, 1.0);
     let u = t.powf(0.85);
     // Clean blue ramp: shallow clear light blue -> deep saturated navy.
-    let water_r = 100.0 + (12.0 - 100.0) * u;   // 100 -> 12
-    let water_g = 170.0 + (40.0 - 170.0) * u;    // 170 -> 40
-    let water_b = 235.0 + (105.0 - 235.0) * u;   // 235 -> 105
+    let water_r = 100.0 + (12.0 - 100.0) * u; // 100 -> 12
+    let water_g = 170.0 + (40.0 - 170.0) * u; // 170 -> 40
+    let water_b = 235.0 + (105.0 - 235.0) * u; // 235 -> 105
     // Detect if the base colour is a water MapColor (r≈g, b significantly higher).
-    let is_water_base = rgba[0].abs_diff(rgba[1]) < 20 && i32::from(rgba[2]) > i32::from(rgba[0]) + 40;
+    let is_water_base =
+        rgba[0].abs_diff(rgba[1]) < 20 && i32::from(rgba[2]) > i32::from(rgba[0]) + 40;
     if is_water_base {
         // Pure water surface: replace entirely with the clean blue ramp.
         [
@@ -235,9 +238,15 @@ pub fn material_palette(name: &str, rgba: [u8; 4]) -> [u8; 4] {
     let b_out = f32::from(rgba[2]) * b;
     let gray = (r_out + g_out + b_out) / 3.0;
     [
-        (r_out * (1.0 - desat) + gray * desat).round().clamp(0.0, 255.0) as u8,
-        (g_out * (1.0 - desat) + gray * desat).round().clamp(0.0, 255.0) as u8,
-        (b_out * (1.0 - desat) + gray * desat).round().clamp(0.0, 255.0) as u8,
+        (r_out * (1.0 - desat) + gray * desat)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (g_out * (1.0 - desat) + gray * desat)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (b_out * (1.0 - desat) + gray * desat)
+            .round()
+            .clamp(0.0, 255.0) as u8,
         rgba[3],
     ]
 }
@@ -252,58 +261,146 @@ pub fn named_block_color(name: &str) -> Option<[u8; 4]> {
         return None;
     }
     // Snow & ice family (most specific first).
-    if n.contains("powder_snow") { return Some([230, 235, 245, 255]); }
-    if n.contains("blue_ice") { return Some([100, 150, 210, 255]); }
-    if n.contains("packed_ice") { return Some([120, 170, 220, 255]); }
-    if n.contains("frosted_ice") { return Some([160, 200, 235, 255]); }
-    if n.contains("ice") { return Some([140, 190, 230, 255]); }
-    if n.contains("snow_block") { return Some([240, 240, 245, 255]); }
-    if n.contains("snow") { return Some([250, 250, 250, 255]); }
+    if n.contains("powder_snow") {
+        return Some([230, 235, 245, 255]);
+    }
+    if n.contains("blue_ice") {
+        return Some([100, 150, 210, 255]);
+    }
+    if n.contains("packed_ice") {
+        return Some([120, 170, 220, 255]);
+    }
+    if n.contains("frosted_ice") {
+        return Some([160, 200, 235, 255]);
+    }
+    if n.contains("ice") {
+        return Some([140, 190, 230, 255]);
+    }
+    if n.contains("snow_block") {
+        return Some([240, 240, 245, 255]);
+    }
+    if n.contains("snow") {
+        return Some([250, 250, 250, 255]);
+    }
     // Leaves / vegetation.
-    if n.contains("spruce_leaves") || n.contains("spruce_leaf") { return Some([30, 50, 30, 255]); }
-    if n.contains("leaves") || n.contains("foliage") { return Some([60, 120, 40, 255]); }
+    if n.contains("spruce_leaves") || n.contains("spruce_leaf") {
+        return Some([30, 50, 30, 255]);
+    }
+    if n.contains("leaves") || n.contains("foliage") {
+        return Some([60, 120, 40, 255]);
+    }
     // Dirt / soil.
-    if n.contains("podzol") { return Some([110, 80, 55, 255]); }
-    if n.contains("coarse_dirt") { return Some([100, 70, 50, 255]); }
-    if n.contains("rooted_dirt") { return Some([90, 65, 45, 255]); }
-    if n.contains("mud") { return Some([60, 50, 45, 255]); }
-    if n.contains("mycelium") { return Some([120, 100, 120, 255]); }
-    if n.contains("farmland") || n.contains("dirt_path") || n.contains("grass_path") { return Some([120, 90, 60, 255]); }
-    if n.contains("dirt") { return Some([110, 80, 55, 255]); }
+    if n.contains("podzol") {
+        return Some([110, 80, 55, 255]);
+    }
+    if n.contains("coarse_dirt") {
+        return Some([100, 70, 50, 255]);
+    }
+    if n.contains("rooted_dirt") {
+        return Some([90, 65, 45, 255]);
+    }
+    if n.contains("mud") {
+        return Some([60, 50, 45, 255]);
+    }
+    if n.contains("mycelium") {
+        return Some([120, 100, 120, 255]);
+    }
+    if n.contains("farmland") || n.contains("dirt_path") || n.contains("grass_path") {
+        return Some([120, 90, 60, 255]);
+    }
+    if n.contains("dirt") {
+        return Some([110, 80, 55, 255]);
+    }
     // Sand.
-    if n.contains("red_sand") { return Some([190, 110, 60, 255]); }
-    if n.contains("sand") { return Some([230, 220, 180, 255]); }
+    if n.contains("red_sand") {
+        return Some([190, 110, 60, 255]);
+    }
+    if n.contains("sand") {
+        return Some([230, 220, 180, 255]);
+    }
     // Gravel.
-    if n.contains("gravel") { return Some([130, 130, 130, 255]); }
+    if n.contains("gravel") {
+        return Some([130, 130, 130, 255]);
+    }
     // Terracotta.
-    if n.contains("terracotta") { return Some([150, 90, 70, 255]); }
+    if n.contains("terracotta") {
+        return Some([150, 90, 70, 255]);
+    }
     // Stone / rock variants.
-    if n.contains("deepslate") { return Some([60, 60, 65, 255]); }
-    if n.contains("blackstone") { return Some([40, 40, 45, 255]); }
-    if n.contains("netherrack") { return Some([110, 50, 50, 255]); }
-    if n.contains("end_stone") { return Some([220, 220, 170, 255]); }
-    if n.contains("obsidian") { return Some([30, 20, 40, 255]); }
-    if n.contains("basalt") { return Some([50, 50, 55, 255]); }
-    if n.contains("andesite") { return Some([130, 130, 130, 255]); }
-    if n.contains("diorite") { return Some([200, 200, 200, 255]); }
-    if n.contains("granite") { return Some([150, 100, 90, 255]); }
-    if n.contains("tuff") { return Some([100, 100, 95, 255]); }
-    if n.contains("calcite") { return Some([230, 230, 225, 255]); }
-    if n.contains("dripstone") { return Some([130, 100, 80, 255]); }
-    if n.contains("amethyst") { return Some([140, 100, 180, 255]); }
-    if n.contains("glowstone") { return Some([240, 190, 100, 255]); }
-    if n.contains("sea_lantern") || n.contains("sea lantern") { return Some([180, 220, 220, 255]); }
-    if n.contains("prismarine") { return Some([90, 160, 140, 255]); }
-    if n.contains("dark_prismarine") { return Some([40, 90, 70, 255]); }
+    if n.contains("deepslate") {
+        return Some([60, 60, 65, 255]);
+    }
+    if n.contains("blackstone") {
+        return Some([40, 40, 45, 255]);
+    }
+    if n.contains("netherrack") {
+        return Some([110, 50, 50, 255]);
+    }
+    if n.contains("end_stone") {
+        return Some([220, 220, 170, 255]);
+    }
+    if n.contains("obsidian") {
+        return Some([30, 20, 40, 255]);
+    }
+    if n.contains("basalt") {
+        return Some([50, 50, 55, 255]);
+    }
+    if n.contains("andesite") {
+        return Some([130, 130, 130, 255]);
+    }
+    if n.contains("diorite") {
+        return Some([200, 200, 200, 255]);
+    }
+    if n.contains("granite") {
+        return Some([150, 100, 90, 255]);
+    }
+    if n.contains("tuff") {
+        return Some([100, 100, 95, 255]);
+    }
+    if n.contains("calcite") {
+        return Some([230, 230, 225, 255]);
+    }
+    if n.contains("dripstone") {
+        return Some([130, 100, 80, 255]);
+    }
+    if n.contains("amethyst") {
+        return Some([140, 100, 180, 255]);
+    }
+    if n.contains("glowstone") {
+        return Some([240, 190, 100, 255]);
+    }
+    if n.contains("sea_lantern") || n.contains("sea lantern") {
+        return Some([180, 220, 220, 255]);
+    }
+    if n.contains("prismarine") {
+        return Some([90, 160, 140, 255]);
+    }
+    if n.contains("dark_prismarine") {
+        return Some([40, 90, 70, 255]);
+    }
     // Nether.
-    if n.contains("soul_sand") || n.contains("soul_soil") { return Some([80, 60, 50, 255]); }
-    if n.contains("nether_bricks") || n.contains("red_nether_bricks") { return Some([60, 30, 30, 255]); }
-    if n.contains("quartz") { return Some([230, 225, 220, 255]); }
-    if n.contains("purpur") { return Some([170, 120, 170, 255]); }
+    if n.contains("soul_sand") || n.contains("soul_soil") {
+        return Some([80, 60, 50, 255]);
+    }
+    if n.contains("nether_bricks") || n.contains("red_nether_bricks") {
+        return Some([60, 30, 30, 255]);
+    }
+    if n.contains("quartz") {
+        return Some([230, 225, 220, 255]);
+    }
+    if n.contains("purpur") {
+        return Some([170, 120, 170, 255]);
+    }
     // Misc.
-    if n.contains("clay") { return Some([150, 160, 170, 255]); }
-    if n.contains("moss") { return Some([80, 120, 60, 255]); }
-    if n.contains("bricks") { return Some([120, 70, 60, 255]); }
+    if n.contains("clay") {
+        return Some([150, 160, 170, 255]);
+    }
+    if n.contains("moss") {
+        return Some([80, 120, 60, 255]);
+    }
+    if n.contains("bricks") {
+        return Some([120, 70, 60, 255]);
+    }
     None
 }
 
@@ -315,14 +412,20 @@ static UNKNOWN_COLOR_STATS: LazyLock<Mutex<HashMap<String, u64>>> =
 static UNKNOWN_COLOR_STATS_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn record_unknown_color(name: &str) {
-    let key = if name.is_empty() { "<empty>".to_owned() } else { name.to_owned() };
+    let key = if name.is_empty() {
+        "<empty>".to_owned()
+    } else {
+        name.to_owned()
+    };
     if let Ok(mut m) = UNKNOWN_COLOR_STATS.lock() {
         *m.entry(key).or_insert(0) += 1;
     }
 }
 
 pub fn top_unknown_colors(limit: usize) -> Vec<(String, u64)> {
-    let Ok(m) = UNKNOWN_COLOR_STATS.lock() else { return Vec::new(); };
+    let Ok(m) = UNKNOWN_COLOR_STATS.lock() else {
+        return Vec::new();
+    };
     let mut v: Vec<(String, u64)> = m.iter().map(|(k, v)| (k.clone(), *v)).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1));
     v.truncate(limit);
@@ -337,12 +440,20 @@ pub fn log_unknown_colors_once(host: &mut dyn ServerHost, api: &OverloadAPI) {
     if top.is_empty() {
         return;
     }
-    api.logger().info(host, &format!("Map unknown-color fallback (top 15): {:?}", top));
+    api.logger().info(
+        host,
+        &format!("Map unknown-color fallback (top 15): {:?}", top),
+    );
 }
 
 /// Coastline accent factor: land pixels next to water are slightly darkened, shallow water
 /// pixels next to land are slightly brightened, so the shoreline reads at a glance.
-pub fn coastline_accent(is_water: bool, depth: i32, adjacent_water: bool, adjacent_land: bool) -> f32 {
+pub fn coastline_accent(
+    is_water: bool,
+    depth: i32,
+    adjacent_water: bool,
+    adjacent_land: bool,
+) -> f32 {
     if is_water {
         if adjacent_land && depth <= 3 {
             1.08
@@ -391,11 +502,14 @@ fn edge_row(heights: &[i16], z: usize) -> Option<[i16; 16]> {
 }
 
 fn load_neighbor_edges(api: &OverloadAPI, dim: &str, cx: i32, cz: i32) -> NeighborEdges {
-    let Ok(db) = api.storage() else {
+    let Ok(db) = api.storage_service() else {
         return NeighborEdges::default();
     };
     let read = |ncx: i32, ncz: i32| -> Option<Vec<i16>> {
-        db.map_tile(dim, ncx, ncz).ok().flatten().map(|tile| tile.heights)
+        db.map_tile(dim, ncx, ncz)
+            .ok()
+            .flatten()
+            .map(|tile| tile.heights)
     };
     NeighborEdges {
         west: read(cx - 1, cz).and_then(|h| edge_column(&h, 15)),
@@ -570,11 +684,7 @@ pub fn decompress_tile_rgba(data: &[u8]) -> Option<Vec<u8>> {
                 }
                 i += 5;
             }
-            if out.len() == 1024 {
-                Some(out)
-            } else {
-                None
-            }
+            if out.len() == 1024 { Some(out) } else { None }
         }
         _ => None,
     }
@@ -721,7 +831,11 @@ pub fn build_lod_tile(children: [Option<Vec<u8>>; 4], level: i32) -> Option<Vec<
 /// Deterministic ETag for a LOD base window or LOD batch: based on `(dim, z, x, y, version,
 /// updated_at)` of the tiles present, so unchanged windows return 304 while background
 /// backfill rewrites tiles elsewhere.
-pub(crate) fn lod_window_etag_entries(dim: &str, z: i32, entries: &[(i32, i32, i64, i64)]) -> String {
+pub(crate) fn lod_window_etag_entries(
+    dim: &str,
+    z: i32,
+    entries: &[(i32, i32, i64, i64)],
+) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut feed = |bytes: &[u8]| {
         hash ^= fnv1a64(bytes);
@@ -919,7 +1033,7 @@ fn mark_base_lod_dirty(dim: &str, cx: i32, cz: i32) {
 
 /// Seeds the LOD dirty queue from all existing base tiles (call on enable).
 fn seed_lod_dirty(api: &OverloadAPI) -> usize {
-    let Ok(db) = api.storage() else {
+    let Ok(db) = api.storage_service() else {
         return 0;
     };
     let parents = db.map_base_parents(1).unwrap_or_default();
@@ -952,7 +1066,7 @@ fn process_lod(host: &mut dyn ServerHost, api: &OverloadAPI) {
     if jobs.is_empty() {
         return;
     }
-    let Ok(db) = api.storage() else {
+    let Ok(db) = api.storage_service() else {
         return;
     };
     for (dim, z, x, y) in jobs {
@@ -977,12 +1091,7 @@ fn process_lod(host: &mut dyn ServerHost, api: &OverloadAPI) {
             match db.map_lod_upsert_tile(&dim, z, x, y, &compressed, RENDER_VERSION) {
                 Ok(_) => {
                     if z < MAX_LOD_LEVEL {
-                        mark_lod_dirty(
-                            &dim,
-                            z + 1,
-                            x.div_euclid(2),
-                            y.div_euclid(2),
-                        );
+                        mark_lod_dirty(&dim, z + 1, x.div_euclid(2), y.div_euclid(2));
                     }
                 }
                 Err(error) => api.logger().warn(
@@ -1044,7 +1153,11 @@ fn ensure_lod_tile(
 
 /// Marks the chunk containing a block changed by any cause (existing `block_changed_by` hook).
 /// Player edits are prioritised so the map reflects them on the next render pass.
-pub fn on_block_changed(api: &OverloadAPI, _level: &dyn LevelHost, event: &mut BlockChangedByEvent<'_>) {
+pub fn on_block_changed(
+    api: &OverloadAPI,
+    _level: &dyn LevelHost,
+    event: &mut BlockChangedByEvent<'_>,
+) {
     let _ = api;
     if !is_enabled() {
         return;
@@ -1060,14 +1173,14 @@ pub fn on_block_changed(api: &OverloadAPI, _level: &dyn LevelHost, event: &mut B
 }
 
 fn remove_auto_overlays(api: &OverloadAPI) {
-    api.remove_map_marker("spawn");
+    api.remove_map_marker_unchecked("spawn");
     let stale: Vec<String> = {
         let mut state = state();
         let stale = state.known_warp_ids.drain().collect();
         stale
     };
     for id in stale {
-        api.remove_map_marker(&id);
+        api.remove_map_marker_unchecked(&id);
     }
 }
 
@@ -1077,11 +1190,11 @@ pub fn sync_essential_overlays(api: &OverloadAPI) {
     if !is_enabled() {
         return;
     }
-    let Ok(db) = api.storage() else {
+    let Ok(db) = api.storage_service() else {
         return;
     };
     match db.essentials_spawn().ok().flatten() {
-        Some(position) => api.register_map_marker(MapMarker {
+        Some(position) => api.register_map_marker_unchecked(MapMarker {
             id: "spawn".into(),
             layer: "system".into(),
             dim: position.dimension.clone(),
@@ -1093,14 +1206,17 @@ pub fn sync_essential_overlays(api: &OverloadAPI) {
             icon: "spawn".into(),
         }),
         None => {
-            api.remove_map_marker("spawn");
+            api.remove_map_marker_unchecked("spawn");
         }
     }
     let warps = db.essentials_warps().unwrap_or_default();
-    let current: HashSet<String> = warps.iter().map(|warp| format!("warp:{}", warp.name)).collect();
+    let current: HashSet<String> = warps
+        .iter()
+        .map(|warp| format!("warp:{}", warp.name))
+        .collect();
     for warp in warps {
         let id = format!("warp:{}", warp.name);
-        api.register_map_marker(MapMarker {
+        api.register_map_marker_unchecked(MapMarker {
             id,
             layer: "warps".into(),
             dim: warp.position.dimension.clone(),
@@ -1123,7 +1239,7 @@ pub fn sync_essential_overlays(api: &OverloadAPI) {
         stale
     };
     for id in stale {
-        api.remove_map_marker(&id);
+        api.remove_map_marker_unchecked(&id);
     }
 }
 
@@ -1154,9 +1270,8 @@ fn render_chunk(
     let base_x = cx.saturating_mul(16);
     let base_z = cz.saturating_mul(16);
     // Biome tint is queried per column from the loaded level (safe fallback: no tint).
-    let level_biome_at = |wx: i32, wz: i32, y: i32| -> Option<String> {
-        level.biome_at(host, [wx, y, wz])
-    };
+    let level_biome_at =
+        |wx: i32, wz: i32, y: i32| -> Option<String> { level.biome_at(host, [wx, y, wz]) };
     // Pre-compute water depth per column for gradient.
     // Robust detection: water may be the top block (WorldSurface) or sit above a solid floor.
     let mut water_depth = vec![0i32; 256];
@@ -1178,10 +1293,16 @@ fn render_chunk(
                 // Scan down to find the (non-water) floor.
                 let mut found_floor = false;
                 for y in (top_y.saturating_sub(48)..top_y).rev() {
-                    let Some(bs) = level.block_state(host, [wx, y, wz]) else { continue; };
-                    if block_states.is_air(bs).unwrap_or(false) { continue; }
+                    let Some(bs) = level.block_state(host, [wx, y, wz]) else {
+                        continue;
+                    };
+                    if block_states.is_air(bs).unwrap_or(false) {
+                        continue;
+                    }
                     let name = host.block_state_string(bs).unwrap_or_default();
-                    if name.starts_with("minecraft:water") { continue; }
+                    if name.starts_with("minecraft:water") {
+                        continue;
+                    }
                     floor = y;
                     found_floor = true;
                     break;
@@ -1192,8 +1313,12 @@ fn render_chunk(
             } else {
                 // Top is probably a solid floor: scan upward for a water surface.
                 for y in (top_y + 1)..=(top_y + 16) {
-                    let Some(bs) = level.block_state(host, [wx, y, wz]) else { continue; };
-                    if block_states.is_air(bs).unwrap_or(false) { continue; }
+                    let Some(bs) = level.block_state(host, [wx, y, wz]) else {
+                        continue;
+                    };
+                    if block_states.is_air(bs).unwrap_or(false) {
+                        continue;
+                    }
                     let name = host.block_state_string(bs).unwrap_or_default();
                     if name.starts_with("minecraft:water") {
                         is_water = true;
@@ -1273,17 +1398,16 @@ fn render_chunk(
                     rgba
                 } else {
                     let packed = (color_id.min(63) << 2) | 2;
-                    block_states
-                        .map_color_rgba(packed)
-                        .unwrap_or([0, 0, 0, 0])
+                    block_states.map_color_rgba(packed).unwrap_or([0, 0, 0, 0])
                 };
                 // Calm natural palette per block type (grass/leaves/sand/stone/snow/ice).
-                let name = level.block_state(host, [wx, y, wz])
+                let name = level
+                    .block_state(host, [wx, y, wz])
                     .and_then(|s| host.block_state_string(s))
                     .unwrap_or_default();
                 // Named fallback colours are already calibrated; do not re-tint them.
-                let named_color = override_rgba.is_some()
-                    && named_block_color(&name) == override_rgba;
+                let named_color =
+                    override_rgba.is_some() && named_block_color(&name) == override_rgba;
                 if !named_color {
                     rgba = material_palette(&name, rgba);
                 }
@@ -1345,10 +1469,13 @@ fn render_chunk(
                     adjacent_land = true;
                 }
             }
-            let factor = coastline_accent(is_water, water_depth[idx], adjacent_water, adjacent_land);
+            let factor =
+                coastline_accent(is_water, water_depth[idx], adjacent_water, adjacent_land);
             if (factor - 1.0).abs() > f32::EPSILON {
                 for channel in 0..3 {
-                    let value = (f32::from(colors[idx * 4 + channel]) * factor).round().clamp(0.0, 255.0);
+                    let value = (f32::from(colors[idx * 4 + channel]) * factor)
+                        .round()
+                        .clamp(0.0, 255.0);
                     colors[idx * 4 + channel] = value as u8;
                 }
             }
@@ -1394,7 +1521,7 @@ fn render_pass(host: &mut dyn ServerHost, api: &OverloadAPI) {
     if jobs.is_empty() {
         return;
     }
-    let Ok(db) = api.storage() else {
+    let Ok(db) = api.storage_service() else {
         return;
     };
     for (dim, cx, cz) in jobs {
@@ -1422,7 +1549,19 @@ impl OverloadModule for MapModule {
         "map"
     }
 
-    fn on_enable(&self, api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+    fn required_capabilities(&self) -> &'static [crate::core::module::Capability] {
+        &[crate::core::module::Capability::MapOverlayWrite]
+    }
+
+    fn is_config_enabled(&self, config: &crate::core::config::OverloadConfig) -> bool {
+        config.map.enabled
+    }
+
+    fn on_enable(
+        &self,
+        api: &OverloadAPI,
+        config: &crate::core::config::OverloadConfig,
+    ) -> Result<(), String> {
         web::stop();
         let cfg = &config.map;
         if !cfg.enabled {
@@ -1447,7 +1586,7 @@ impl OverloadModule for MapModule {
                 cfg.tile_storage
             ));
         }
-        let db = match api.storage() {
+        let db = match api.storage_service() {
             Ok(db) => db,
             Err(error) => {
                 state().config.enabled = false;
@@ -1458,7 +1597,11 @@ impl OverloadModule for MapModule {
             state().config.enabled = false;
             return Err(format!("map tables: {error}"));
         }
-        let hidden = db.map_hidden_players().unwrap_or_default().into_iter().collect();
+        let hidden = db
+            .map_hidden_players()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         {
             let mut state = state();
             state.config = cfg.clone();
@@ -1506,7 +1649,7 @@ impl OverloadModule for MapModule {
         &self,
         host: &mut dyn ServerHost,
         api: &OverloadAPI,
-        _config: &OverloadConfig,
+        _config: &crate::core::config::OverloadConfig,
     ) {
         if !state().config.enabled {
             return;
@@ -1589,9 +1732,15 @@ pub fn register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new("map show"));
     event.commands.push(Command::new("map render"));
     event.commands.push(Command::new("map backfill"));
-    event.commands.push(Command::new("map backfill disk [radius:integer]"));
-    event.commands.push(Command::new("map backfill forceload [radius:integer]"));
-    event.commands.push(Command::new("map backfill forceload force [radius:integer]"));
+    event
+        .commands
+        .push(Command::new("map backfill disk [radius:integer]"));
+    event
+        .commands
+        .push(Command::new("map backfill forceload [radius:integer]"));
+    event.commands.push(Command::new(
+        "map backfill forceload force [radius:integer]",
+    ));
     event.commands.push(Command::new("map backfill status"));
     event.commands.push(Command::new("map backfill pause"));
     event.commands.push(Command::new("map backfill resume"));
@@ -1614,10 +1763,7 @@ fn has_perm(api: &OverloadAPI, source: &CommandSource, node: &str) -> bool {
     }
 }
 
-fn player_position(
-    host: &mut dyn ServerHost,
-    uuid: u128,
-) -> Option<(String, f64, f64, f64)> {
+fn player_position(host: &mut dyn ServerHost, uuid: u128) -> Option<(String, f64, f64, f64)> {
     let player = host.player(uuid)?;
     let position = player.entity().position(host)?;
     let dim = player
@@ -1656,7 +1802,9 @@ pub fn run_mod_command(
         Some("hide") => cmd_set_hidden(host, api, event.source, true),
         Some("show") => cmd_set_hidden(host, api, event.source, false),
         Some("render") => cmd_render(host, api, event.source),
-        Some("backfill") | Some("fullrender") => cmd_backfill(host, api, event.source, event.command),
+        Some("backfill") | Some("fullrender") => {
+            cmd_backfill(host, api, event.source, event.command)
+        }
         Some("lod") => cmd_lod(api, event.source, event.command),
         Some(_) => vec![plain(
             "Usage: /map, /map layers, /map hide, /map show, /map render, /map backfill, /map lod rebuild",
@@ -1672,11 +1820,7 @@ fn map_disabled() -> Text {
     yellow("2D-карта отключена в конфигурации (map.enabled = false).")
 }
 
-fn cmd_summary(
-    host: &mut dyn ServerHost,
-    api: &OverloadAPI,
-    source: &CommandSource,
-) -> Vec<Text> {
+fn cmd_summary(host: &mut dyn ServerHost, api: &OverloadAPI, source: &CommandSource) -> Vec<Text> {
     if !has_perm(api, source, PERM_MAP_USE) {
         return vec![red(format!(
             "Недостаточно прав: нужно право {PERM_MAP_USE}."
@@ -1697,7 +1841,7 @@ fn cmd_summary(
         lines.push(map_disabled());
     } else {
         let tiles = api
-            .storage()
+            .storage_service()
             .ok()
             .and_then(|db| db.map_tiles_count().ok())
             .unwrap_or(0);
@@ -1758,7 +1902,10 @@ fn cmd_summary(
             .into_iter()
             .filter(|region| region.dim.eq_ignore_ascii_case(&dim))
             .map(|region| {
-                let inside = region.chunks.iter().any(|chunk| chunk[0] == cx && chunk[1] == cz);
+                let inside = region
+                    .chunks
+                    .iter()
+                    .any(|chunk| chunk[0] == cx && chunk[1] == cz);
                 let distance = if inside {
                     0.0
                 } else if !region.chunks.is_empty() {
@@ -1857,12 +2004,14 @@ fn cmd_set_hidden(
     if !is_enabled() {
         return vec![map_disabled()];
     }
-    let db = match api.storage() {
+    let db = match api.storage_service() {
         Ok(db) => db,
         Err(error) => return vec![red(format!("Хранилище недоступно: {error}"))],
     };
     if let Err(error) = db.set_map_hidden(uuid, hidden) {
-        return vec![red(format!("Не удалось сохранить настройку карты: {error}"))];
+        return vec![red(format!(
+            "Не удалось сохранить настройку карты: {error}"
+        ))];
     }
     {
         let mut state = state();
@@ -1880,11 +2029,7 @@ fn cmd_set_hidden(
     }]
 }
 
-fn cmd_render(
-    host: &mut dyn ServerHost,
-    api: &OverloadAPI,
-    source: &CommandSource,
-) -> Vec<Text> {
+fn cmd_render(host: &mut dyn ServerHost, api: &OverloadAPI, source: &CommandSource) -> Vec<Text> {
     if !has_perm(api, source, PERM_MAP_ADMIN) {
         return vec![red(format!(
             "Недостаточно прав: нужно право {PERM_MAP_ADMIN}."
@@ -1921,7 +2066,11 @@ fn cmd_backfill(
     if !is_enabled() {
         return vec![map_disabled()];
     }
-    let sub = invocation.literals.get(2).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    let sub = invocation
+        .literals
+        .get(2)
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
     // Handle "force" as subcommand: /map backfill forceload force [radius]
     let (sub, force_override) = if sub == "force" {
         ("forceload".to_owned(), true)
@@ -1931,7 +2080,9 @@ fn cmd_backfill(
     match sub.as_str() {
         "loaded" | "" => {
             if !has_perm(api, source, PERM_MAP_ADMIN) {
-                return vec![red(format!("Недостаточно прав: нужно право {PERM_MAP_ADMIN}."))];
+                return vec![red(format!(
+                    "Недостаточно прав: нужно право {PERM_MAP_ADMIN}."
+                ))];
             }
             if !is_enabled() {
                 return vec![map_disabled()];
@@ -1952,15 +2103,28 @@ fn cmd_backfill(
                 }
             }
             state().next_render = std::time::Instant::now();
-            return vec![green(format!("map backfill queued: {queued} loaded chunks"))];
+            return vec![green(format!(
+                "map backfill queued: {queued} loaded chunks"
+            ))];
         }
         "status" => {
             let st = state();
             match &st.backfill {
                 Some(b) => vec![plain(format!(
                     "backfill: {} scanned={} loaded={} rendered={} skipped={} errors={} pending={} remaining={}",
-                    if b.paused { "paused" } else if b.done { "done" } else { "running" },
-                    b.scanned, b.loaded, b.rendered, b.skipped, b.errors, b.pending.len(),
+                    if b.paused {
+                        "paused"
+                    } else if b.done {
+                        "done"
+                    } else {
+                        "running"
+                    },
+                    b.scanned,
+                    b.loaded,
+                    b.rendered,
+                    b.skipped,
+                    b.errors,
+                    b.pending.len(),
                     b.positions.len().saturating_sub(b.cursor)
                 ))],
                 None => vec![plain("backfill: idle")],
@@ -1968,12 +2132,18 @@ fn cmd_backfill(
         }
         "pause" => {
             let mut st = state();
-            if let Some(b) = st.backfill.as_mut() { b.paused = true; b.pause_reason = Some("manual".into()); }
+            if let Some(b) = st.backfill.as_mut() {
+                b.paused = true;
+                b.pause_reason = Some("manual".into());
+            }
             vec![plain("backfill paused")]
         }
         "resume" => {
             let mut st = state();
-            if let Some(b) = st.backfill.as_mut() { b.paused = false; b.pause_reason = None; }
+            if let Some(b) = st.backfill.as_mut() {
+                b.paused = false;
+                b.pause_reason = None;
+            }
             vec![plain("backfill resumed")]
         }
         "cancel" => {
@@ -1982,19 +2152,38 @@ fn cmd_backfill(
             vec![plain("backfill cancelled")]
         }
         "disk" | "forceload" => {
-            let force_load = sub == "forceload" || force_override || invocation.literals.iter().any(|l| l == "forceload" || l == "--force-load");
+            let force_load = sub == "forceload"
+                || force_override
+                || invocation
+                    .literals
+                    .iter()
+                    .any(|l| l == "forceload" || l == "--force-load");
             let cfg_fl_enabled = state().config.backfill.force_load_enabled;
             let force_load = force_load && cfg_fl_enabled;
-            let radius = invocation.arguments.iter().find(|a| a.name == "radius")
-                .and_then(|a| match a.value { CommandArgumentValue::Integer(v) => Some(v as i32), _ => None })
-                .unwrap_or(64).clamp(1, 1024);
+            let radius = invocation
+                .arguments
+                .iter()
+                .find(|a| a.name == "radius")
+                .and_then(|a| match a.value {
+                    CommandArgumentValue::Integer(v) => Some(v as i32),
+                    _ => None,
+                })
+                .unwrap_or(64)
+                .clamp(1, 1024);
             if force_load {
                 let cap = state().config.backfill.force_load_max_radius.max(1);
                 if radius > cap {
-                    return vec![red(format!("radius {} exceeds force_load_max_radius {}", radius, cap))];
+                    return vec![red(format!(
+                        "radius {} exceeds force_load_max_radius {}",
+                        radius, cap
+                    ))];
                 }
             }
-            let force = force_override || invocation.literals.iter().any(|l| l == "force" || l == "--force");
+            let force = force_override
+                || invocation
+                    .literals
+                    .iter()
+                    .any(|l| l == "force" || l == "--force");
             let positions = backfill_positions(radius);
             let mut st = state();
             st.backfill = Some(BackfillTask {
@@ -2017,7 +2206,9 @@ fn cmd_backfill(
             });
             vec![green(format!("disk backfill started: radius {radius}"))]
         }
-        _ => vec![plain("Usage: /map backfill [disk [radius] [--force]] | status | pause | resume | cancel")],
+        _ => vec![plain(
+            "Usage: /map backfill [disk [radius] [--force]] | status | pause | resume | cancel",
+        )],
     }
 }
 
@@ -2038,7 +2229,7 @@ fn cmd_lod(api: &OverloadAPI, source: &CommandSource, invocation: &CommandInvoca
     if sub != "rebuild" {
         return vec![plain("Usage: /map lod rebuild")];
     }
-    let Ok(db) = api.storage() else {
+    let Ok(db) = api.storage_service() else {
         return vec![red("Хранилище недоступно.")];
     };
     let parents = db.map_base_parents(1).unwrap_or_default();
@@ -2063,13 +2254,19 @@ fn cmd_lod(api: &OverloadAPI, source: &CommandSource, invocation: &CommandInvoca
 
 fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
     let mut st = state();
-    let Some(mut task) = st.backfill.clone() else { return; };
+    let Some(mut task) = st.backfill.clone() else {
+        return;
+    };
     if task.done || task.paused {
         st.backfill = Some(task);
         return;
     }
     let (rate, _) = host.tick_stats();
-    let tps = if rate.is_finite() && rate > 0.0 { rate } else { 20.0 };
+    let tps = if rate.is_finite() && rate > 0.0 {
+        rate
+    } else {
+        20.0
+    };
     let cfg = st.config.clone();
     let online = api.sessions().all().len();
     if tps < cfg.backfill.min_tps_threshold as f32 {
@@ -2084,15 +2281,31 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
         st.backfill = Some(task);
         return;
     }
-    let db = match api.storage() { Ok(d) => d, Err(_) => { st.backfill = Some(task); return; } };
-    let batch = if task.force_load { cfg.backfill.force_load_batch_size.max(1) } else { cfg.backfill.batch_size.max(1) };
+    let db = match api.storage_service() {
+        Ok(d) => d,
+        Err(_) => {
+            st.backfill = Some(task);
+            return;
+        }
+    };
+    let batch = if task.force_load {
+        cfg.backfill.force_load_batch_size.max(1)
+    } else {
+        cfg.backfill.batch_size.max(1)
+    };
     let mut started = 0usize;
     // LOD invalidations are applied after releasing the state lock (mark_lod_dirty locks it).
     let mut lod_updates: Vec<(String, i32, i32)> = Vec::new();
     // process force-load pending (chunks triggered last tick)
     let mut still_pending = Vec::new();
     for (cx, cz, waited) in task.pending_force.drain(..) {
-        let level = match host.level(&task.dim) { Some(l) => l, None => { still_pending.push((cx, cz, waited)); continue; } };
+        let level = match host.level(&task.dim) {
+            Some(l) => l,
+            None => {
+                still_pending.push((cx, cz, waited));
+                continue;
+            }
+        };
         let chunk = level.chunk_ref(host, [cx, cz]);
         let loaded = chunk.map(|c| c.loaded(host)).unwrap_or(false);
         if loaded {
@@ -2127,8 +2340,13 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
     if !task.force_load {
         let pending_ids: Vec<u64> = task.pending.keys().copied().collect();
         for rid in pending_ids {
-            let level = match host.level(&task.dim) { Some(l) => l, None => break };
-            let state_str = level.saved_chunk_state(host, rid).map(|s| format!("{:?}", s));
+            let level = match host.level(&task.dim) {
+                Some(l) => l,
+                None => break,
+            };
+            let state_str = level
+                .saved_chunk_state(host, rid)
+                .map(|s| format!("{:?}", s));
             match state_str.as_deref() {
                 Some("Ready") => {
                     let sections = level.saved_chunk_take(host, rid);
@@ -2172,7 +2390,10 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
             }
         }
         if task.force_load {
-            let level = match host.level(&task.dim) { Some(l) => l, None => break };
+            let level = match host.level(&task.dim) {
+                Some(l) => l,
+                None => break,
+            };
             if let Some(chunk) = level.chunk_ref(host, [cx, cz]) {
                 let _ = chunk.set_forced(host, true);
                 task.pending_force.push((cx, cz, 0));
@@ -2182,14 +2403,26 @@ fn process_backfill(host: &mut dyn ServerHost, api: &OverloadAPI) {
                 task.scanned += 1;
             }
         } else {
-            let level = match host.level(&task.dim) { Some(l) => l, None => break };
+            let level = match host.level(&task.dim) {
+                Some(l) => l,
+                None => break,
+            };
             match level.read_saved_chunk(host, [cx, cz]) {
-                Some(rid) => { task.pending.insert(rid, (cx, cz, 0)); started += 1; }
-                None => { task.scanned += 1; task.skipped += 1; }
+                Some(rid) => {
+                    task.pending.insert(rid, (cx, cz, 0));
+                    started += 1;
+                }
+                None => {
+                    task.scanned += 1;
+                    task.skipped += 1;
+                }
             }
         }
     }
-    if task.cursor >= task.positions.len() && task.pending.is_empty() && task.pending_force.is_empty() {
+    if task.cursor >= task.positions.len()
+        && task.pending.is_empty()
+        && task.pending_force.is_empty()
+    {
         task.done = true;
         log_unknown_colors_once(host, api);
     }
@@ -2251,7 +2484,7 @@ pub(crate) fn api_meta_json(api: &OverloadAPI) -> Value {
         })
         .collect();
     let (tile_total, tiles_by_dim) = if config.enabled {
-        match api.storage() {
+        match api.storage_service() {
             Ok(db) => (
                 db.map_tiles_count().unwrap_or(0),
                 db.map_tiles_by_dim().unwrap_or_default(),
@@ -2304,7 +2537,11 @@ pub(crate) fn api_overlays_json(
 ) -> Value {
     let (config, hidden, players) = {
         let state = state();
-        (state.config.clone(), state.hidden_players.clone(), state.players.clone())
+        (
+            state.config.clone(),
+            state.hidden_players.clone(),
+            state.players.clone(),
+        )
     };
     let markers: Vec<MapMarker> = api
         .map_markers()
@@ -2392,11 +2629,23 @@ mod tests {
     #[test]
     fn hillshade_factor_readable_for_small_slopes() {
         let lit = hillshade_factor(10, 10, 10, 9, 11);
-        assert!(lit > 1.05 && lit <= 1.22, "lit slope should brighten, got {}", lit);
+        assert!(
+            lit > 1.05 && lit <= 1.22,
+            "lit slope should brighten, got {}",
+            lit
+        );
         let shaded = hillshade_factor(10, 10, 10, 11, 9);
-        assert!(shaded < 0.951 && shaded >= 0.68, "shaded slope should darken, got {}", shaded);
+        assert!(
+            shaded < 0.951 && shaded >= 0.68,
+            "shaded slope should darken, got {}",
+            shaded
+        );
         let perp = hillshade_factor(10, 11, 9, 9, 11);
-        assert!(perp > 1.01 && perp < 1.08, "perpendicular slope must not cancel, got {}", perp);
+        assert!(
+            perp > 1.01 && perp < 1.08,
+            "perpendicular slope must not cancel, got {}",
+            perp
+        );
     }
 
     #[test]
@@ -2452,8 +2701,14 @@ mod tests {
             east: Some([400; 16]),
         };
         let (north, south, west, east) = neighbor_heights_at(&heights, &edges, 0, 0);
-        assert_eq!(north, 100, "north border takes height from north neighbour tile");
-        assert_eq!(west, 300, "west border takes height from west neighbour tile");
+        assert_eq!(
+            north, 100,
+            "north border takes height from north neighbour tile"
+        );
+        assert_eq!(
+            west, 300,
+            "west border takes height from west neighbour tile"
+        );
         assert_eq!(south, i32::from(heights[16]), "south inside the same tile");
         assert_eq!(east, i32::from(heights[1]), "east inside the same tile");
         // Fallback: unrendered neighbour -> own edge height, no seam highlight.
@@ -2479,37 +2734,85 @@ mod tests {
         let mid = water_color(base, 8);
         let deep = water_color(base, 24);
         let lum = |c: [u8; 4]| i32::from(c[0]) + i32::from(c[1]) + i32::from(c[2]);
-        assert!(lum(shallow) > lum(mid) && lum(mid) > lum(deep), "gradient must be monotonic");
-        assert!(shallow[2] > shallow[0] + 80, "shallow should be clear blue, got {:?}", shallow);
+        assert!(
+            lum(shallow) > lum(mid) && lum(mid) > lum(deep),
+            "gradient must be monotonic"
+        );
+        assert!(
+            shallow[2] > shallow[0] + 80,
+            "shallow should be clear blue, got {:?}",
+            shallow
+        );
         assert!(deep[2] > deep[0], "deep should stay blue, got {:?}", deep);
-        assert!(deep[0] < 60 && deep[1] < 80 && deep[2] < 140, "deep water should be dark navy, got {:?}", deep);
+        assert!(
+            deep[0] < 60 && deep[1] < 80 && deep[2] < 140,
+            "deep water should be dark navy, got {:?}",
+            deep
+        );
         // Depth clamps at 24.
         assert_eq!(water_color(base, 40), deep);
         // Pure water base (r≈g, b>r+40) is replaced with the clean blue ramp.
         let pure = water_color([179, 179, 255, 255], 8);
-        assert!(pure[2] > pure[0] + 80, "pure water stays clean blue, got {:?}", pure);
+        assert!(
+            pure[2] > pure[0] + 80,
+            "pure water stays clean blue, got {:?}",
+            pure
+        );
         // Underwater structure (non-water base) is blended: deep water strongly mutes it.
         let struct_shallow = water_color([200, 180, 60, 255], 2);
         let struct_deep = water_color([200, 180, 60, 255], 16);
         let lum = |c: [u8; 4]| i32::from(c[0]) + i32::from(c[1]) + i32::from(c[2]);
-        assert!(lum(struct_deep) < lum(struct_shallow), "deep water mutes more, got {:?} vs {:?}", struct_deep, struct_shallow);
+        assert!(
+            lum(struct_deep) < lum(struct_shallow),
+            "deep water mutes more, got {:?} vs {:?}",
+            struct_deep,
+            struct_shallow
+        );
         // Neon cap: a very bright block (sea lantern) is muted even in shallow water.
         let neon = water_color([255, 255, 200, 255], 2);
-        assert!(neon[0] < 200 && neon[1] < 220, "neon breakthrough capped, got {:?}", neon);
+        assert!(
+            neon[0] < 200 && neon[1] < 220,
+            "neon breakthrough capped, got {:?}",
+            neon
+        );
     }
 
     #[test]
     fn material_palette_calms_grass_and_shifts_ice_to_blue() {
         let grass = material_palette("minecraft:grass_block", [127, 178, 56, 255]);
-        assert!(grass[0] < 127 && grass[1] < 178, "grass should be calmer, got {:?}", grass);
+        assert!(
+            grass[0] < 127 && grass[1] < 178,
+            "grass should be calmer, got {:?}",
+            grass
+        );
         let leaves = material_palette("minecraft:oak_leaves", [127, 178, 56, 255]);
-        assert!(leaves[1] < grass[1], "leaves darker than grass, got {:?} vs {:?}", leaves, grass);
+        assert!(
+            leaves[1] < grass[1],
+            "leaves darker than grass, got {:?} vs {:?}",
+            leaves,
+            grass
+        );
         let ice = material_palette("minecraft:packed_ice", [180, 180, 255, 255]);
-        assert!(ice[0] < ice[1] && ice[1] <= ice[2], "ice shifted toward blue, got {:?}", ice);
+        assert!(
+            ice[0] < ice[1] && ice[1] <= ice[2],
+            "ice shifted toward blue, got {:?}",
+            ice
+        );
         let sand = material_palette("minecraft:sand", [254, 240, 168, 255]);
-        assert!(sand[0] > sand[1] && sand[1] > sand[2], "sand should be warm beige, got {:?}", sand);
-        assert!(sand[2] < 150, "sand must not be acid yellow, got {:?}", sand);
-        assert_eq!(material_palette("minecraft:dirt", [100, 80, 60, 255]), [100, 80, 60, 255]);
+        assert!(
+            sand[0] > sand[1] && sand[1] > sand[2],
+            "sand should be warm beige, got {:?}",
+            sand
+        );
+        assert!(
+            sand[2] < 150,
+            "sand must not be acid yellow, got {:?}",
+            sand
+        );
+        assert_eq!(
+            material_palette("minecraft:dirt", [100, 80, 60, 255]),
+            [100, 80, 60, 255]
+        );
     }
 
     #[test]
@@ -2521,26 +2824,49 @@ mod tests {
     fn biome_grass_tint_varies_by_biome() {
         let dark = biome_grass_tint(Some("minecraft:dark_forest"));
         let plains = biome_grass_tint(Some("minecraft:plains"));
-        assert!(dark.0 < plains.0 && dark.1 < plains.1, "dark forest darker, got {:?} vs {:?}", dark, plains);
+        assert!(
+            dark.0 < plains.0 && dark.1 < plains.1,
+            "dark forest darker, got {:?} vs {:?}",
+            dark,
+            plains
+        );
         let swamp = biome_grass_tint(Some("minecraft:swamp"));
-        assert!(swamp.0 < 0.8 && swamp.1 < 0.85, "swamp darker/brownish, got {:?}", swamp);
+        assert!(
+            swamp.0 < 0.8 && swamp.1 < 0.85,
+            "swamp darker/brownish, got {:?}",
+            swamp
+        );
     }
 
     #[test]
     fn biome_water_tint_swamp_brownish() {
         assert_eq!(biome_water_tint(None), (1.0, 1.0, 1.0));
         let swamp = biome_water_tint(Some("minecraft:swamp"));
-        assert!(swamp.0 < 1.0 && swamp.1 < 1.0 && swamp.2 < 1.0, "swamp water brownish, got {:?}", swamp);
+        assert!(
+            swamp.0 < 1.0 && swamp.1 < 1.0 && swamp.2 < 1.0,
+            "swamp water brownish, got {:?}",
+            swamp
+        );
         let ocean = biome_water_tint(Some("minecraft:ocean"));
         assert_eq!(ocean, (1.0, 1.0, 1.0));
     }
 
     #[test]
     fn coastline_accent_marks_land_and_shallow_water_edges() {
-        assert!(coastline_accent(false, 0, true, false) < 1.0, "land next to water is darkened");
+        assert!(
+            coastline_accent(false, 0, true, false) < 1.0,
+            "land next to water is darkened"
+        );
         assert_eq!(coastline_accent(false, 0, false, false), 1.0);
-        assert!(coastline_accent(true, 2, false, true) > 1.0, "shallow water next to land is brightened");
-        assert_eq!(coastline_accent(true, 10, false, true), 1.0, "deep water not accented");
+        assert!(
+            coastline_accent(true, 2, false, true) > 1.0,
+            "shallow water next to land is brightened"
+        );
+        assert_eq!(
+            coastline_accent(true, 10, false, true),
+            1.0,
+            "deep water not accented"
+        );
         assert_eq!(coastline_accent(true, 2, false, false), 1.0);
     }
 
@@ -2594,13 +2920,25 @@ mod tests {
         let rows = vec![test_tile_row(3, -4, 9), test_tile_row(-1, 2, 5)];
         let bytes = encode_tiles_binary(&rows);
         assert_eq!(&bytes[0..4], b"OVMT");
-        assert_eq!(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 2);
+        assert_eq!(
+            u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            2
+        );
         assert_eq!(bytes.len(), 8 + rows.len() * 1040);
         // First tile header.
-        assert_eq!(i32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 3);
-        assert_eq!(i32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]), -4);
         assert_eq!(
-            i64::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23]]),
+            i32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            3
+        );
+        assert_eq!(
+            i32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+            -4
+        );
+        assert_eq!(
+            i64::from_le_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23]
+            ]),
             9
         );
         assert_eq!(&bytes[24..32], &[7u8; 8]);
@@ -2615,7 +2953,11 @@ mod tests {
         }
         let compressed = compress_tile_rgba(&flat);
         assert_eq!(compressed[0], 1, "flat tile should use RLE");
-        assert!(compressed.len() < 64, "flat tile should be compact, got {}", compressed.len());
+        assert!(
+            compressed.len() < 64,
+            "flat tile should be compact, got {}",
+            compressed.len()
+        );
         assert_eq!(decompress_tile_rgba(&compressed).unwrap(), flat);
         // Noisy tile falls back to raw mode.
         let noisy: Vec<u8> = (0..1024).map(|i| (i * 7 % 251) as u8).collect();
@@ -2638,7 +2980,18 @@ mod tests {
         let blue = solid([0, 0, 200]);
         let yellow = solid([200, 200, 0]);
         // Missing child -> no tile (kept LOD tiles are fully opaque; fallback covers gaps).
-        assert!(build_lod_tile([Some(red.clone()), None, Some(blue.clone()), Some(yellow.clone())], 1).is_none());
+        assert!(
+            build_lod_tile(
+                [
+                    Some(red.clone()),
+                    None,
+                    Some(blue.clone()),
+                    Some(yellow.clone())
+                ],
+                1
+            )
+            .is_none()
+        );
         let out = build_lod_tile([Some(red), Some(green), Some(blue), Some(yellow)], 1).unwrap();
         let px = |x: usize, y: usize, data: &[u8]| -> [u8; 4] {
             let o = (x + y * 16) * 4;
@@ -2653,12 +3006,21 @@ mod tests {
         for y in 0..16usize {
             for x in 0..16usize {
                 let o = (x + y * 16) * 4;
-                let c = if (x + y) % 2 == 0 { [200u8, 0, 0, 255] } else { [0u8, 0, 200, 255] };
+                let c = if (x + y) % 2 == 0 {
+                    [200u8, 0, 0, 255]
+                } else {
+                    [0u8, 0, 200, 255]
+                };
                 mixed[o..o + 4].copy_from_slice(&c);
             }
         }
         let out1 = build_lod_tile(
-            [Some(mixed.clone()), Some(mixed.clone()), Some(mixed.clone()), Some(mixed.clone())],
+            [
+                Some(mixed.clone()),
+                Some(mixed.clone()),
+                Some(mixed.clone()),
+                Some(mixed.clone()),
+            ],
             1,
         )
         .unwrap();
@@ -2672,7 +3034,12 @@ mod tests {
         // Same block at z2: dominant-class aggregation (tie -> water) yields the blue class,
         // not a red/blue average and not a blend.
         let out2 = build_lod_tile(
-            [Some(mixed.clone()), Some(mixed.clone()), Some(mixed.clone()), Some(mixed)],
+            [
+                Some(mixed.clone()),
+                Some(mixed.clone()),
+                Some(mixed.clone()),
+                Some(mixed),
+            ],
             2,
         )
         .unwrap();
@@ -2730,7 +3097,10 @@ mod tests {
             tile = build_lod_tile([child.clone(), child.clone(), child.clone(), child], level)
                 .unwrap_or_else(|| panic!("z{level} tile must build from 4 children"));
             assert_eq!(tile.len(), 1024);
-            assert!(tile.chunks_exact(4).all(|p| p[3] == 255), "z{level} tile must be opaque");
+            assert!(
+                tile.chunks_exact(4).all(|p| p[3] == 255),
+                "z{level} tile must be opaque"
+            );
         }
     }
 
@@ -2748,7 +3118,7 @@ mod tests {
     #[test]
     fn overlay_api_registers_updates_and_removes_markers_and_regions() {
         let api = OverloadAPI::new();
-        api.register_map_marker(MapMarker {
+        api.register_map_marker_unchecked(MapMarker {
             id: "spawn".into(),
             layer: "system".into(),
             dim: "minecraft:overworld".into(),
@@ -2759,7 +3129,7 @@ mod tests {
             color: "#FFB300".into(),
             icon: "spawn".into(),
         });
-        api.register_map_marker(MapMarker {
+        api.register_map_marker_unchecked(MapMarker {
             id: "warp:market".into(),
             layer: "warps".into(),
             dim: "minecraft:overworld".into(),
@@ -2771,7 +3141,7 @@ mod tests {
             icon: "warp".into(),
         });
         assert_eq!(api.map_markers().len(), 2);
-        api.register_map_marker(MapMarker {
+        api.register_map_marker_unchecked(MapMarker {
             id: "spawn".into(),
             layer: "system".into(),
             dim: "minecraft:overworld".into(),
@@ -2784,7 +3154,7 @@ mod tests {
         });
         assert_eq!(api.map_markers().len(), 2);
         assert_eq!(api.map_markers()[0].x, 11.0);
-        api.register_map_region(MapRegion {
+        api.register_map_region_unchecked(MapRegion {
             id: "clan:test".into(),
             layer: "clans".into(),
             dim: "minecraft:overworld".into(),
@@ -2799,9 +3169,9 @@ mod tests {
         assert_eq!(overlays["counts"]["regions"], 1);
         assert_eq!(overlays["regions"][0]["name"], "Тестовый клан");
         assert_eq!(overlays["markers"].as_array().map(Vec::len), Some(0));
-        assert!(api.remove_map_marker("warp:market"));
-        assert!(!api.remove_map_marker("warp:market"));
-        assert!(api.remove_map_region("clan:test"));
+        assert!(api.remove_map_marker_unchecked("warp:market"));
+        assert!(!api.remove_map_marker_unchecked("warp:market"));
+        assert!(api.remove_map_region_unchecked("clan:test"));
         assert!(api.map_regions().is_empty());
     }
 }
@@ -2816,7 +3186,7 @@ pub(crate) fn api_tile_json(
     if !is_enabled() {
         return Err("map is disabled".into());
     }
-    let db = api.storage().map_err(|error| error.to_string())?;
+    let db = api.storage_service().map_err(|error| error.to_string())?;
     let tile = db
         .map_tile(dim, cx, cz)
         .map_err(|error| error.to_string())?
@@ -2839,10 +3209,13 @@ pub(crate) fn web_meta_json(api: &OverloadAPI) -> Value {
     let mut meta = api_meta_json(api);
     let (enabled, refresh_seconds) = {
         let state = state();
-        (state.config.enabled, state.config.web.refresh_seconds.clamp(1, 300))
+        (
+            state.config.enabled,
+            state.config.web.refresh_seconds.clamp(1, 300),
+        )
     };
     let revision = if enabled {
-        api.storage().ok().and_then(|db| {
+        api.storage_service().ok().and_then(|db| {
             let (count, version_sum) = db.map_tiles_revision().ok()?;
             let (lod_count, lod_sum) = db.map_lod_revision().unwrap_or((0, 0));
             Some((count + lod_count, version_sum + lod_sum))
@@ -2871,9 +3244,11 @@ pub(crate) fn web_meta_json(api: &OverloadAPI) -> Value {
     object.insert("refresh_seconds".into(), json!(refresh_seconds));
     object.insert(
         "revision".into(),
-        json!(revision
-            .map(|(count, version_sum)| format!("{count}:{version_sum}"))
-            .unwrap_or_else(|| "0:0".into())),
+        json!(
+            revision
+                .map(|(count, version_sum)| format!("{count}:{version_sum}"))
+                .unwrap_or_else(|| "0:0".into())
+        ),
     );
     meta
 }
@@ -2892,7 +3267,7 @@ fn load_tiles_window(
         return Err("invalid tile window".into());
     }
     let limit = (width * height).clamp(1, 4096) as u32;
-    let db = api.storage().map_err(|error| error.to_string())?;
+    let db = api.storage_service().map_err(|error| error.to_string())?;
     db.map_tiles_in_window(dim, min_cx, max_cx, min_cz, max_cz, limit)
         .map_err(|error| error.to_string())
 }
@@ -2981,7 +3356,7 @@ pub(crate) fn web_lod_tiles_binary(
         return Err("invalid LOD level".into());
     }
     let limit = (width * height).clamp(1, 4096) as u32;
-    let db = api.storage().map_err(|error| error.to_string())?;
+    let db = api.storage_service().map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
     let mut tiles = Vec::new();
     if z == 0 {
@@ -3007,7 +3382,8 @@ pub(crate) fn web_lod_tiles_binary(
             .into_iter()
             .filter(|row| row.render_version >= RENDER_VERSION)
             .collect();
-        let present: std::collections::HashSet<(i32, i32)> = rows.iter().map(|r| (r.x, r.y)).collect();
+        let present: std::collections::HashSet<(i32, i32)> =
+            rows.iter().map(|r| (r.x, r.y)).collect();
         let mut on_demand = 0usize;
         const ON_DEMAND_BUDGET: usize = 96;
         for ty in min_y..=max_y {
@@ -3053,7 +3429,7 @@ pub(crate) fn web_lod_tile_binary(
     if !(0..=MAX_LOD_LEVEL).contains(&z) {
         return Err("invalid LOD level".into());
     }
-    let db = api.storage().map_err(|error| error.to_string())?;
+    let db = api.storage_service().map_err(|error| error.to_string())?;
     let (version, updated_at, data) = if z == 0 {
         let Some(row) = db.map_tile(dim, x, y).map_err(|error| error.to_string())? else {
             return Ok(None);

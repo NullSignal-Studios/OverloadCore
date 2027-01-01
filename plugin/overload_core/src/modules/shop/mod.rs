@@ -22,7 +22,8 @@ use crate::{
         text::{colored, plain},
     },
     core::{
-        config::{LoadResult, OverloadConfig, ShopConfig},
+        auth::{Actor, Target, trusted_core_actor},
+        config::{LoadResult, ShopConfig},
         module::OverloadModule,
     },
     modules::menus::{self, MenuOwner},
@@ -216,6 +217,7 @@ fn totals_for(item: &ShopItem, mode: TradeMode, qty: u32, tax_percent: f64) -> O
 
 fn economy_message(error: EconomyError) -> String {
     match error {
+        EconomyError::Forbidden => "Недостаточно прав.".into(),
         EconomyError::InvalidAmount => "Сумма должна быть больше нуля.".into(),
         EconomyError::SameAccount => "Нельзя переводить деньги самому себе.".into(),
         EconomyError::InsufficientFunds => "Недостаточно средств.".into(),
@@ -305,17 +307,40 @@ fn ensure_catalog(host: &mut dyn ServerHost, api: &OverloadAPI) {
 pub struct ShopModule;
 
 pub static SHOP: ShopModule = ShopModule;
+fn shop_actor() -> Actor {
+    crate::runtime()
+        .and_then(|rt| {
+            let ctx = rt.registry().context_for_module(&SHOP)?;
+            rt.registry().actor_from_context(&ctx)
+        })
+        .unwrap_or_else(trusted_core_actor)
+}
 
 impl OverloadModule for ShopModule {
     fn name(&self) -> &'static str {
         "shop"
     }
 
+    fn required_capabilities(&self) -> &'static [crate::core::module::Capability] {
+        &[
+            crate::core::module::Capability::EconomyRead,
+            crate::core::module::Capability::EconomyModify,
+        ]
+    }
+
+    fn is_config_enabled(&self, config: &crate::core::config::OverloadConfig) -> bool {
+        config.shop.enabled
+    }
+
     fn dependencies(&self) -> &'static [&'static str] {
         &["economy"]
     }
 
-    fn on_enable(&self, _api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+    fn on_enable(
+        &self,
+        _api: &OverloadAPI,
+        config: &crate::core::config::OverloadConfig,
+    ) -> Result<(), String> {
         if let Err(error) = validate_shop_config(&config.shop) {
             state().config.enabled = false;
             return Err(error);
@@ -340,7 +365,7 @@ impl OverloadModule for ShopModule {
         &self,
         host: &mut dyn ServerHost,
         api: &OverloadAPI,
-        _config: &OverloadConfig,
+        _config: &crate::core::config::OverloadConfig,
     ) {
         if state().config.enabled {
             ensure_catalog(host, api);
@@ -401,11 +426,7 @@ pub fn run_mod_command(
     Flow::Cancel
 }
 
-fn cmd_reload(
-    host: &mut dyn ServerHost,
-    api: &OverloadAPI,
-    source: &CommandSource,
-) -> Vec<Text> {
+fn cmd_reload(host: &mut dyn ServerHost, api: &OverloadAPI, source: &CommandSource) -> Vec<Text> {
     if !is_shop_admin(api, source) {
         return vec![red(format!(
             "Недостаточно прав: нужно право {PERM_SHOP_ADMIN}."
@@ -413,10 +434,11 @@ fn cmd_reload(
     }
     let mut extra_note = None;
     let candidate = match crate::core::config::load_or_create(host) {
-        LoadResult::Loaded(config) => config.shop,
+        LoadResult::Loaded { config, .. } => config.shop,
         LoadResult::Created {
             config,
             write_error,
+            ..
         } => {
             if let Some(error) = write_error {
                 extra_note = Some(format!(
@@ -494,13 +516,9 @@ struct BuiltMenu {
     targets: Vec<(usize, String)>,
 }
 
-fn build_root_menu(
-    host: &mut dyn ServerHost,
-    api: &OverloadAPI,
-    uuid: u128,
-) -> Option<BuiltMenu> {
+fn build_root_menu(host: &mut dyn ServerHost, api: &OverloadAPI, uuid: u128) -> Option<BuiltMenu> {
     let catalog = state().catalog.clone();
-    let balance = api.format_balance(api.get_balance(uuid));
+    let balance = api.format_balance(api.get_balance_unchecked(uuid));
     let mut items: Vec<Option<ItemStack>> = vec![None; usize::from(ROOT_ROWS) * 9];
     let mut targets = Vec::new();
     for (index, category) in catalog.iter().enumerate() {
@@ -561,7 +579,7 @@ fn build_category_menu(
     let page = page.min(pages.saturating_sub(1));
     let mut items: Vec<Option<ItemStack>> = vec![None; usize::from(rows) * 9];
     let mut targets = Vec::new();
-    let balance = api.format_balance(api.get_balance(uuid));
+    let balance = api.format_balance(api.get_balance_unchecked(uuid));
     for (offset, item) in category
         .items
         .iter()
@@ -680,13 +698,12 @@ fn build_trade_menu(
         lore_sources.push(" ".to_owned());
         match view.mode {
             TradeMode::Buy => {
-                let balance_cents = api.get_balance(uuid);
+                let balance_cents = api.get_balance_unchecked(uuid);
                 let balance_text = api.format_balance(balance_cents);
                 if let Some(totals) = totals {
                     if balance_cents < totals.total_cents {
-                        lore_sources.push(format!(
-                            "&cНедостаточно средств (баланс {balance_text})"
-                        ));
+                        lore_sources
+                            .push(format!("&cНедостаточно средств (баланс {balance_text})"));
                     }
                 }
                 if let Some(player) = host.player(uuid) {
@@ -708,14 +725,13 @@ fn build_trade_menu(
                         let slots = menus::main_inventory(host, player);
                         let have = menus::count_matching(&slots, &template);
                         if have < qty {
-                            lore_sources.push(format!(
-                                "&cНедостаточно предметов (в наличии {have})"
-                            ));
+                            lore_sources
+                                .push(format!("&cНедостаточно предметов (в наличии {have})"));
                         }
                         lore_sources.push(format!("&7В инвентаре: &#E5E7EB{have} шт."));
                     }
                 }
-                let balance_text = api.format_balance(api.get_balance(uuid));
+                let balance_text = api.format_balance(api.get_balance_unchecked(uuid));
                 lore_sources.push(format!("&7Баланс: &#FBBF24{balance_text}"));
             }
         }
@@ -796,11 +812,7 @@ fn build_trade_menu(
         view.mode.label()
     );
     let toggle_line = if other_available {
-        format!(
-            "&7Переключить на: {}{}",
-            other.color(),
-            other.label()
-        )
+        format!("&7Переключить на: {}{}", other.color(), other.label())
     } else {
         format!("&c{} отключён(а)", other.label())
     };
@@ -1032,9 +1044,7 @@ fn open_trade(
         built.items,
     ) {
         Some(window) => {
-            state()
-                .menus
-                .insert((uuid, window), ShopView::Trade(view));
+            state().menus.insert((uuid, window), ShopView::Trade(view));
             true
         }
         None => {
@@ -1082,12 +1092,7 @@ fn max_affordable(balance_cents: i64, unit_cents: i64, tax_percent: f64) -> u32 
     low.clamp(0, i64::from(u32::MAX)) as u32
 }
 
-fn buy_limit(
-    host: &mut dyn ServerHost,
-    api: &OverloadAPI,
-    uuid: u128,
-    item: &ShopItem,
-) -> u32 {
+fn buy_limit(host: &mut dyn ServerHost, api: &OverloadAPI, uuid: u128, item: &ShopItem) -> u32 {
     let Some(unit) = item.buy_cents else {
         return 0;
     };
@@ -1101,7 +1106,7 @@ fn buy_limit(
     let slots = menus::main_inventory(host, player);
     let stack_limit = menus::stack_limit(host, &template);
     let fit = menus::fit_capacity(host, &slots, &template);
-    let affordable = max_affordable(api.get_balance(uuid), unit, tax);
+    let affordable = max_affordable(api.get_balance_unchecked(uuid), unit, tax);
     stack_limit.min(fit).min(affordable).max(0)
 }
 
@@ -1222,15 +1227,7 @@ pub fn on_menu_click(
             } else {
                 TradeMode::Buy
             };
-            open_trade(
-                host,
-                api,
-                uuid,
-                &category_id,
-                page,
-                &item_id,
-                trade_mode,
-            );
+            open_trade(host, api, uuid, &category_id, page, &item_id, trade_mode);
         }
         ShopView::Trade(trade) => {
             if !is_left {
@@ -1304,13 +1301,7 @@ fn handle_trade_click(
             refresh_trade(host, api, uuid, window, &view);
         }
         TRADE_BACK => {
-            open_category(
-                host,
-                api,
-                uuid,
-                &view.category_id,
-                view.category_page,
-            );
+            open_category(host, api, uuid, &view.category_id, view.category_page);
         }
         TRADE_CONFIRM => {
             let message = execute_trade(host, api, uuid, &item, view.mode, view.qty);
@@ -1361,7 +1352,7 @@ fn buy_item(
         return red("Товар недоступен в этом мире.");
     };
     let display_name = category_item_name(host, item);
-    let balance = api.get_balance(uuid);
+    let balance = api.get_balance_unchecked(uuid);
     if balance < total_cents {
         return red(format!(
             "Недостаточно средств: нужно {}, у вас {}.",
@@ -1392,7 +1383,7 @@ fn buy_item(
         };
         menus::apply_updates(host, player, &planned)
             .map_err(|_| "Не удалось изменить инвентарь.".to_owned())?;
-        api.withdraw(uuid, total_cents, &reason)
+        api.withdraw_with_actor(&shop_actor(), &Target::player(uuid), total_cents, &reason)
             .map_err(economy_message)
     });
     match outcome {
@@ -1460,7 +1451,7 @@ fn sell_item(
         };
         menus::apply_updates(host, player, &planned)
             .map_err(|_| "Не удалось изменить инвентарь.".to_owned())?;
-        api.deposit(uuid, total_cents, &reason)
+        api.deposit_with_actor(&shop_actor(), &Target::player(uuid), total_cents, &reason)
             .map_err(economy_message)
     });
     match outcome {

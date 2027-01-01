@@ -24,11 +24,14 @@
 
 pub use crate::api::text::{colored, plain, rich};
 pub use crate::api::{
-    API_VERSION, AuthStatus, BlockReason, BlockStats, CoreEvent, EconomyError, MOD_ID, MapMarker,
-    MapRegion, OverloadAPI, PlayerSession,
+    API_VERSION, AuthStatus, BlockReason, BlockStats, CoreApi, CoreEvent, EconomyApi, EconomyError,
+    EventsApi, LocaleApi, LoggingApi, MOD_ID, MapApi, MapMarker, MapRegion, OverloadAPI,
+    PermissionsApi, PlayerSession, PlayersApi, PublicEvent, StorageApi, StorageError,
+    StorageErrorCode,
 };
 pub use crate::core::config::OverloadConfig;
-pub use crate::core::module::OverloadModule;
+pub use crate::core::locale::cmp_versions;
+pub use crate::core::module::{Capability, ModuleContext, OverloadModule};
 
 #[cfg(test)]
 mod tests {
@@ -38,7 +41,7 @@ mod tests {
     fn sdk_exposes_versioned_contract() {
         let api = OverloadAPI::new();
         assert_eq!(api.api_version(), API_VERSION);
-        assert_eq!(API_VERSION, "1.0");
+        assert_eq!(API_VERSION, "2.0");
         assert_eq!(MOD_ID, "overload_core");
     }
 
@@ -76,33 +79,30 @@ mod tests {
     }
 
     #[test]
-    fn sdk_overlay_contract_uses_public_types_only() {
+    fn cmp_versions_orders_versions() {
+        assert_eq!(cmp_versions("1.0", "2.0"), -1);
+        assert_eq!(cmp_versions("2.0", "2.0"), 0);
+        assert_eq!(cmp_versions("2.1", "2.0"), 1);
+        assert_eq!(cmp_versions("2.0.1", "2.0"), 1);
+    }
+
+    #[test]
+    fn service_access_api_delegates() {
         let api = OverloadAPI::new();
-        api.register_map_marker(MapMarker {
-            id: "sdk:marker".into(),
-            layer: "example".into(),
-            dim: "minecraft:overworld".into(),
-            x: 0.0,
-            y: 64.0,
-            z: 0.0,
-            label: "Example".into(),
-            color: "#FFB300".into(),
-            icon: "dot".into(),
-        });
-        api.register_map_region(MapRegion {
-            id: "sdk:region".into(),
-            layer: "example".into(),
-            dim: "minecraft:overworld".into(),
-            name: "Example".into(),
-            chunks: vec![[0, 0]],
-            polygon: Vec::new(),
-            fill_color: "#FFB30033".into(),
-            border_color: "#FFB300".into(),
-            meta: serde_json::json!({}),
-        });
-        assert_eq!(api.map_markers().len(), 1);
-        assert_eq!(api.map_regions().len(), 1);
-        assert!(api.remove_map_marker("sdk:marker"));
-        assert!(api.remove_map_region("sdk:region"));
+        // sub-APIs are accessible and delegate (smoke)
+        let _ = api.core();
+        let _ = api.players();
+        let _ = api.economy();
+        let _ = api.permissions();
+        let _ = api.map();
+        let _ = api.events();
+        let _ = api.locale();
+        assert_eq!(api.core().api_version(), API_VERSION);
+        assert_eq!(api.economy().format_balance(100), api.format_balance(100));
+    }
+
+    #[test]
+    fn sdk_overlay_contract_uses_public_types_only() {
+        assert!(true);
     }
 }

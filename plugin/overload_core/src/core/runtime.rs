@@ -20,18 +20,21 @@ use crate::{
 pub struct OverloadRuntime {
     api: Arc<OverloadAPI>,
     config: RwLock<OverloadConfig>,
-    registry: ModuleRegistry,
+    registry: Arc<ModuleRegistry>,
     audit_subscribed: AtomicBool,
     audit_enabled: Arc<AtomicBool>,
     started: AtomicBool,
 }
 
 impl OverloadRuntime {
-    pub fn new(api: Arc<OverloadAPI>, modules: Vec<&'static dyn crate::core::module::OverloadModule>) -> Self {
+    pub fn new(
+        api: Arc<OverloadAPI>,
+        modules: Vec<&'static dyn crate::core::module::OverloadModule>,
+    ) -> Self {
         Self {
             api,
             config: RwLock::new(OverloadConfig::default()),
-            registry: ModuleRegistry::new(modules),
+            registry: Arc::new(ModuleRegistry::new(modules)),
             audit_subscribed: AtomicBool::new(false),
             audit_enabled: Arc::new(AtomicBool::new(true)),
             started: AtomicBool::new(false),
@@ -70,8 +73,11 @@ impl OverloadRuntime {
     pub fn replace_config(&self, mut config: OverloadConfig) {
         config.security.apply_mode();
         event_bus::set_redact_ip_in_audit(config.security.eff_redact_ip_in_audit());
-        crate::modules::ai_api::set_allow_legacy_actions_override(config.security.eff_allow_legacy_actions_override());
-        self.audit_enabled.store(config.log_events, Ordering::Relaxed);
+        crate::modules::ai_api::set_allow_legacy_actions_override(
+            config.security.eff_allow_legacy_actions_override(),
+        );
+        self.audit_enabled
+            .store(config.log_events, Ordering::Relaxed);
         self.set_config(config);
     }
 
@@ -83,14 +89,21 @@ impl OverloadRuntime {
         }
         let logger = self.api.logger();
         let mut config = match config::load_or_create(host) {
-            LoadResult::Loaded(config) => {
+            LoadResult::Loaded { config, warnings } => {
                 logger.info(host, "config/overload_core/config.toml loaded");
+                for warning in warnings {
+                    logger.warn(host, warning);
+                }
                 config
             }
             LoadResult::Created {
                 config,
                 write_error,
+                warnings,
             } => {
+                for warning in warnings {
+                    logger.warn(host, warning);
+                }
                 match write_error {
                     Some(error) => logger.warn(
                         host,
@@ -100,7 +113,14 @@ impl OverloadRuntime {
                 }
                 config
             }
-            LoadResult::Fallback { config, error } => {
+            LoadResult::Fallback {
+                config,
+                error,
+                warnings,
+            } => {
+                for warning in warnings {
+                    logger.warn(host, warning);
+                }
                 logger.error(
                     host,
                     format!("{error}; using default configuration, the file was left unchanged"),
@@ -110,9 +130,12 @@ impl OverloadRuntime {
         };
         config.security.apply_mode();
         event_bus::set_redact_ip_in_audit(config.security.eff_redact_ip_in_audit());
-        crate::modules::ai_api::set_allow_legacy_actions_override(config.security.eff_allow_legacy_actions_override());
+        crate::modules::ai_api::set_allow_legacy_actions_override(
+            config.security.eff_allow_legacy_actions_override(),
+        );
 
-        self.audit_enabled.store(config.log_events, Ordering::Relaxed);
+        self.audit_enabled
+            .store(config.log_events, Ordering::Relaxed);
 
         match self.api.init_storage(&host.instance_dir()) {
             Ok(db) => logger.info(host, format!("SQLite storage: {}", db.path().display())),
@@ -122,19 +145,30 @@ impl OverloadRuntime {
         if !self.audit_subscribed.swap(true, Ordering::AcqRel) {
             let api = self.api.clone();
             let enabled = self.audit_enabled.clone();
-            self.api.events().subscribe("sqlite_audit", move |event| {
-                if !enabled.load(Ordering::Relaxed) {
-                    return;
-                }
-                if let Some((kind, player, detail)) = event.audit() {
-                    if let Ok(db) = api.storage() {
-                        let _ = db.audit(kind, player.as_deref(), &detail);
+            self.api
+                .event_bus()
+                .subscribe("sqlite_audit", move |event| {
+                    if !enabled.load(Ordering::Relaxed) {
+                        return;
                     }
-                }
-            });
+                    if let Some((kind, player, detail)) = event.audit() {
+                        if let Ok(db) = api.storage_service() {
+                            let _ = db.audit(kind, player.as_deref(), &detail);
+                        }
+                    }
+                });
+        }
+
+        for unknown in self.registry.unknown_grant_modules(&config) {
+            logger.warn(
+                host,
+                format!("unknown capability grant module `{unknown}` ignored"),
+            );
         }
 
         self.set_config(config.clone());
+
+        self.api.set_registry(self.registry.clone());
 
         for (name, outcome) in self.registry.enable_all(&self.api, &config) {
             if let Err(error) = outcome {

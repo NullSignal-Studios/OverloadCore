@@ -27,6 +27,7 @@ use crate::{
         storage::{AuctionListing, CoFilter, CoLogRow, EcoTransactionRow, uuid_key},
     },
     core::{
+        auth::{Actor, Target, trusted_core_actor},
         config::{AiApiConfig, AiApiTokenConfig, OverloadConfig},
         module::OverloadModule,
     },
@@ -100,10 +101,7 @@ fn api_err(status: u16, message: impl Into<String>) -> HttpResponse {
 
 fn from_result(result: Result<Value, ApiError>) -> HttpResponse {
     match result {
-        Ok(body) => HttpResponse {
-            status: 200,
-            body,
-        },
+        Ok(body) => HttpResponse { status: 200, body },
         Err(error) => HttpResponse {
             status: error.status(),
             body: json!({ "error": error.message() }),
@@ -117,6 +115,7 @@ fn storage_error(error: StorageError) -> ApiError {
 
 fn economy_error(error: EconomyError) -> ApiError {
     match error {
+        EconomyError::Forbidden => ApiError::Forbidden("forbidden".into()),
         EconomyError::InvalidAmount => ApiError::BadRequest("amount must be positive".into()),
         EconomyError::SameAccount => ApiError::BadRequest("source and target are the same".into()),
         EconomyError::InsufficientFunds => ApiError::Conflict("insufficient funds".into()),
@@ -191,7 +190,8 @@ struct TokenRuntime {
     rate: std::collections::HashMap<String, (Instant, u64)>,
 }
 
-static TOKEN_RUNTIME: LazyLock<Mutex<TokenRuntime>> = LazyLock::new(|| Mutex::new(TokenRuntime::default()));
+static TOKEN_RUNTIME: LazyLock<Mutex<TokenRuntime>> =
+    LazyLock::new(|| Mutex::new(TokenRuntime::default()));
 
 fn token_runtime() -> MutexGuard<'static, TokenRuntime> {
     TOKEN_RUNTIME.lock().unwrap_or_else(|e| e.into_inner())
@@ -205,7 +205,11 @@ fn queue_task(kind: TaskKind) -> Result<Value, ApiError> {
         if tasks.len() >= 64 {
             return Err(ApiError::Unavailable("too many pending API tasks".into()));
         }
-        tasks.push_back(HostTask { kind, reply, cancelled: cancelled.clone() });
+        tasks.push_back(HostTask {
+            kind,
+            reply,
+            cancelled: cancelled.clone(),
+        });
     }
     match wait.recv_timeout(Duration::from_secs(3)) {
         Ok(result) => result,
@@ -290,7 +294,24 @@ impl OverloadModule for AiApiModule {
         "ai_api"
     }
 
-    fn on_enable(&self, _api: &OverloadAPI, config: &OverloadConfig) -> Result<(), String> {
+    fn required_capabilities(&self) -> &'static [crate::core::module::Capability] {
+        &[
+            crate::core::module::Capability::CoreAuditWrite,
+            crate::core::module::Capability::PlayersRead,
+            crate::core::module::Capability::EconomyRead,
+            crate::core::module::Capability::EconomyModify,
+        ]
+    }
+
+    fn is_config_enabled(&self, config: &crate::core::config::OverloadConfig) -> bool {
+        config.ai_api.enabled
+    }
+
+    fn on_enable(
+        &self,
+        _api: &OverloadAPI,
+        config: &crate::core::config::OverloadConfig,
+    ) -> Result<(), String> {
         stop_worker();
         fail_pending_tasks("ai_api is restarting");
         {
@@ -324,7 +345,12 @@ impl OverloadModule for AiApiModule {
         fail_pending_tasks("ai_api is disabled");
     }
 
-    fn on_tick(&self, host: &mut dyn ServerHost, api: &OverloadAPI, _config: &OverloadConfig) {
+    fn on_tick(
+        &self,
+        host: &mut dyn ServerHost,
+        api: &OverloadAPI,
+        _config: &crate::core::config::OverloadConfig,
+    ) {
         let tasks: Vec<HostTask> = {
             let mut tasks = TASKS.lock().unwrap_or_else(|error| error.into_inner());
             tasks.drain(..).collect()
@@ -382,7 +408,9 @@ fn handle_connection(mut stream: TcpStream) {
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn read_http_request(
@@ -409,7 +437,9 @@ fn read_http_request(
     }
     let header_text = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
     let mut lines = header_text.split("\r\n");
-    let request_line = lines.next().ok_or_else(|| "missing request line".to_owned())?;
+    let request_line = lines
+        .next()
+        .ok_or_else(|| "missing request line".to_owned())?;
     let mut parts = request_line.split_whitespace();
     let method = parts
         .next()
@@ -522,10 +552,7 @@ fn parse_query(raw: &str) -> HashMap<String, String> {
             continue;
         }
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        query.insert(
-            percent_decode(key, true),
-            percent_decode(value, true),
-        );
+        query.insert(percent_decode(key, true), percent_decode(value, true));
     }
     query
 }
@@ -568,6 +595,62 @@ mod tests {
         t.scopes = vec!["actions".into()];
         assert!(token_has_scope(&t, SCOPE_ADMIN_MODERATE));
         assert!(!token_has_scope(&t, SCOPE_ADMIN_OVERRIDE));
+    }
+
+    #[test]
+    fn classify_log_events_is_immediate() {
+        let old = OverloadConfig::default();
+        let mut new = old.clone();
+        new.log_events = false;
+        let (affected, pending) = classify_patch(&old, &new, vec!["log_events".into()]);
+        assert!(affected.is_empty());
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn classify_map_tile_storage_is_restart() {
+        let old = OverloadConfig::default();
+        let mut new = old.clone();
+        new.map.tile_storage = "json".into();
+        let (affected, pending) = classify_patch(&old, &new, vec!["map".into()]);
+        assert!(!affected.contains(&"map"));
+        assert!(pending.contains(&"map"));
+    }
+
+    #[test]
+    fn classify_map_force_load_is_restart() {
+        let old = OverloadConfig::default();
+        let mut new = old.clone();
+        new.map.backfill.force_load_enabled = true;
+        let (affected, pending) = classify_patch(&old, &new, vec!["map".into()]);
+        assert!(pending.contains(&"map"));
+    }
+
+    #[test]
+    fn classify_perms_bootstrap_is_restart() {
+        let old = OverloadConfig::default();
+        let mut new = old.clone();
+        new.perms.bootstrap_admins = vec!["alice".into()];
+        let (affected, pending) = classify_patch(&old, &new, vec!["perms".into()]);
+        assert!(pending.contains(&"perms"));
+    }
+
+    #[test]
+    fn classify_normal_section_is_reload() {
+        let old = OverloadConfig::default();
+        let mut new = old.clone();
+        new.display.update_interval_ms = 2000;
+        let (affected, pending) = classify_patch(&old, &new, vec!["display".into()]);
+        assert!(affected.contains(&"display"));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn classify_repeated_no_change_still_classified() {
+        let old = OverloadConfig::default();
+        let new = old.clone();
+        let (affected, pending) = classify_patch(&old, &new, vec!["display".into()]);
+        assert!(affected.contains(&"display"));
     }
 }
 
@@ -619,7 +702,11 @@ fn find_token<'a>(config: &'a AiApiConfig, raw: &str) -> Option<&'a AiApiTokenCo
             continue;
         }
         // rotated token overrides config token
-        let effective = rt.rotated.get(&token.name).map(|s| s.as_str()).unwrap_or(&token.token);
+        let effective = rt
+            .rotated
+            .get(&token.name)
+            .map(|s| s.as_str())
+            .unwrap_or(&token.token);
         if !effective.is_empty() && constant_time_eq(effective.as_bytes(), raw.as_bytes()) {
             found = Some(token);
         }
@@ -628,26 +715,40 @@ fn find_token<'a>(config: &'a AiApiConfig, raw: &str) -> Option<&'a AiApiTokenCo
 }
 
 fn token_has_scope(token: &AiApiTokenConfig, scope: &str) -> bool {
-    if token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(scope) || g.trim() == "*") {
+    if token
+        .scopes
+        .iter()
+        .any(|g| g.trim().eq_ignore_ascii_case(scope) || g.trim() == "*")
+    {
         return true;
     }
     // legacy mapping
     match scope {
-        SCOPE_READ_STATUS | SCOPE_READ_MAP => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_READ) || g.trim().eq_ignore_ascii_case("read")),
+        SCOPE_READ_STATUS | SCOPE_READ_MAP => token.scopes.iter().any(|g| {
+            g.trim().eq_ignore_ascii_case(SCOPE_READ) || g.trim().eq_ignore_ascii_case("read")
+        }),
         SCOPE_ADMIN_MODERATE => {
             if ALLOW_LEGACY_ACTIONS_OVERRIDE.load(Ordering::Relaxed) {
-                token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ACTIONS) || g.trim().eq_ignore_ascii_case("actions"))
+                token.scopes.iter().any(|g| {
+                    g.trim().eq_ignore_ascii_case(SCOPE_ACTIONS)
+                        || g.trim().eq_ignore_ascii_case("actions")
+                })
             } else {
                 false
             }
         }
-        SCOPE_ADMIN_OVERRIDE => token.scopes.iter().any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ADMIN_OVERRIDE)),
+        SCOPE_ADMIN_OVERRIDE => token
+            .scopes
+            .iter()
+            .any(|g| g.trim().eq_ignore_ascii_case(SCOPE_ADMIN_OVERRIDE)),
         _ => false,
     }
 }
 
 fn require_scope(token: &AiApiTokenConfig, scope: &str) -> Result<(), ApiError> {
-    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    let cfg = current_config()
+        .map(|c| c.ai_api.clone())
+        .unwrap_or_default();
     if cfg.security_mode.eq_ignore_ascii_case("relaxed") || !cfg.enforce_scopes {
         return Ok(());
     }
@@ -662,7 +763,9 @@ fn require_scope(token: &AiApiTokenConfig, scope: &str) -> Result<(), ApiError> 
 }
 
 fn check_rate_limit(token_name: &str, limit: u64) -> bool {
-    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
+    let cfg = current_config()
+        .map(|c| c.ai_api.clone())
+        .unwrap_or_default();
     if cfg.security_mode.eq_ignore_ascii_case("relaxed") || !cfg.rate_limit_enabled {
         return true;
     }
@@ -697,7 +800,8 @@ fn parse_json_body(body: &[u8], allow_empty: bool) -> Result<Value, ApiError> {
             Err(ApiError::BadRequest("JSON body is required".into()))
         };
     }
-    serde_json::from_slice(body).map_err(|error| ApiError::BadRequest(format!("invalid JSON: {error}")))
+    serde_json::from_slice(body)
+        .map_err(|error| ApiError::BadRequest(format!("invalid JSON: {error}")))
 }
 
 fn handle_http(
@@ -747,7 +851,7 @@ fn route_request(
     path: &str,
     query: &HashMap<String, String>,
     body: &[u8],
-    config: &OverloadConfig,
+    config: &crate::core::config::OverloadConfig,
     token: &AiApiTokenConfig,
 ) -> Result<Value, ApiError> {
     // token rotation / revocation (requires config scope).
@@ -764,7 +868,7 @@ fn route_request(
                     "revoke" => {
                         revoke_token(name);
                         if let Ok(api) = runtime_api() {
-                            api.audit("admin_action", Some(&token.name), &format!(
+                            api.audit_core("admin_action", Some(&token.name), &format!(
                                 "actor={} origin=ai_api command=token_revoke target={} override=false",
                                 token.name, name
                             ));
@@ -774,7 +878,7 @@ fn route_request(
                     "rotate" => {
                         let new = rotate_token(name);
                         if let Ok(api) = runtime_api() {
-                            api.audit("admin_action", Some(&token.name), &format!(
+                            api.audit_core("admin_action", Some(&token.name), &format!(
                                 "actor={} origin=ai_api command=token_rotate target={} override=false",
                                 token.name, name
                             ));
@@ -856,7 +960,9 @@ fn route_request(
             }
             let args = parse_json_body(body, true)?;
             if !args.is_object() {
-                return Err(ApiError::BadRequest("tool arguments must be a JSON object".into()));
+                return Err(ApiError::BadRequest(
+                    "tool arguments must be a JSON object".into(),
+                ));
             }
             queue_task(TaskKind::Tool {
                 tool: tool.trim().to_owned(),
@@ -901,7 +1007,7 @@ fn route_request(
 
 // --- config masking / schema ---------------------------------------------------------------
 
-fn masked_config_json(config: &OverloadConfig) -> Value {
+fn masked_config_json(config: &crate::core::config::OverloadConfig) -> Value {
     let mut value = serde_json::to_value(config).unwrap_or(Value::Null);
     if let Some(tokens) = value
         .pointer_mut("/ai_api/tokens")
@@ -1128,15 +1234,15 @@ fn resolve_player_any(api: &OverloadAPI, name: &str) -> Option<(u128, String)> {
     {
         return Some((session.uuid, session.name));
     }
-    if let Ok(Some(found)) = api
-        .storage()
-        .and_then(|db| db.auth_user_by_name(name).map_err(|error| StorageError::new(error.to_string())))
-    {
+    if let Ok(Some(found)) = api.storage_service().and_then(|db| {
+        db.auth_user_by_name(name)
+            .map_err(|error| StorageError::new(error.to_string()))
+    }) {
         return Some(found);
     }
     if name.len() == 32 {
         if let Ok(uuid) = u128::from_str_radix(name, 16) {
-            if let Ok(Some(user)) = api.storage().and_then(|db| db.auth_user(uuid)) {
+            if let Ok(Some(user)) = api.storage_service().and_then(|db| db.auth_user(uuid)) {
                 return Some((user.uuid, user.name));
             }
         }
@@ -1157,7 +1263,7 @@ fn player_name_any(api: &OverloadAPI, uuid: u128) -> Option<String> {
     if let Some(session) = api.sessions().get(uuid) {
         return Some(session.name);
     }
-    api.storage()
+    api.storage_service()
         .ok()
         .and_then(|db| db.auth_user(uuid).ok().flatten())
         .map(|user| user.name)
@@ -1175,8 +1281,8 @@ fn position_json(position: &crate::api::LastPosition) -> Value {
 }
 
 fn player_profile_json(api: &OverloadAPI, uuid: u128, name: &str) -> Result<Value, ApiError> {
-    let db = api.storage().map_err(storage_error)?;
-    let balance_cents = api.get_balance(uuid);
+    let db = api.storage_service().map_err(storage_error)?;
+    let balance_cents = api.get_balance_unchecked(uuid);
     let last_position = db
         .last_position(uuid)
         .map_err(storage_error)?
@@ -1283,9 +1389,13 @@ fn eco_summary(api: &OverloadAPI, row: &EcoTransactionRow) -> String {
         (None, None) => String::new(),
     };
     if row.reason.trim().is_empty() {
-        format!("{} {} {}", row.kind, amount, flow).trim().to_owned()
+        format!("{} {} {}", row.kind, amount, flow)
+            .trim()
+            .to_owned()
     } else {
-        format!("{} {} {} ({})", row.kind, amount, flow, row.reason).trim().to_owned()
+        format!("{} {} {} ({})", row.kind, amount, flow, row.reason)
+            .trim()
+            .to_owned()
     }
 }
 
@@ -1308,7 +1418,7 @@ fn parse_since(query: &HashMap<String, String>) -> Result<(u64, i64), ApiError> 
 
 fn parse_limit(
     query: &HashMap<String, String>,
-    config: &OverloadConfig,
+    config: &crate::core::config::OverloadConfig,
 ) -> Result<u32, ApiError> {
     let max_limit = config.ai_api.max_limit.max(1).min(u32::MAX as usize) as u32;
     match query_value(query, "limit") {
@@ -1325,7 +1435,9 @@ fn parse_limit(
     }
 }
 
-fn parse_coords_query(query: &HashMap<String, String>) -> Result<Option<(i32, i32, i32)>, ApiError> {
+fn parse_coords_query(
+    query: &HashMap<String, String>,
+) -> Result<Option<(i32, i32, i32)>, ApiError> {
     let x = query_value(query, "x");
     let y = query_value(query, "y");
     let z = query_value(query, "z");
@@ -1359,9 +1471,12 @@ fn parse_radius_query(query: &HashMap<String, String>) -> Result<Option<i32>, Ap
     }
 }
 
-fn logs_protect(query: &HashMap<String, String>, config: &OverloadConfig) -> Result<Value, ApiError> {
+fn logs_protect(
+    query: &HashMap<String, String>,
+    config: &crate::core::config::OverloadConfig,
+) -> Result<Value, ApiError> {
     let api = runtime_api()?;
-    let db = api.storage().map_err(storage_error)?;
+    let db = api.storage_service().map_err(storage_error)?;
     let (since_secs, since_ts) = parse_since(query)?;
     let limit = parse_limit(query, config)?;
     let actor = query_value(query, "u").map(str::to_owned);
@@ -1371,7 +1486,11 @@ fn logs_protect(query: &HashMap<String, String>, config: &OverloadConfig) -> Res
     let max_radius = config.protect.max_radius.max(1);
     let default_radius = config.protect.default_radius.clamp(1, max_radius);
     let radius = if center.is_some() {
-        Some(requested_radius.unwrap_or(default_radius).clamp(0, max_radius))
+        Some(
+            requested_radius
+                .unwrap_or(default_radius)
+                .clamp(0, max_radius),
+        )
     } else {
         None
     };
@@ -1384,9 +1503,7 @@ fn logs_protect(query: &HashMap<String, String>, config: &OverloadConfig) -> Res
         actions: Vec::new(),
         rolled_back: None,
     };
-    let rows = db
-        .co_query(&filter, true, limit)
-        .map_err(storage_error)?;
+    let rows = db.co_query(&filter, true, limit).map_err(storage_error)?;
     let records = rows.iter().map(protect_row_json).collect::<Vec<_>>();
     Ok(json!({
         "count": records.len(),
@@ -1396,9 +1513,12 @@ fn logs_protect(query: &HashMap<String, String>, config: &OverloadConfig) -> Res
     }))
 }
 
-fn logs_economy(query: &HashMap<String, String>, config: &OverloadConfig) -> Result<Value, ApiError> {
+fn logs_economy(
+    query: &HashMap<String, String>,
+    config: &crate::core::config::OverloadConfig,
+) -> Result<Value, ApiError> {
     let api = runtime_api()?;
-    let db = api.storage().map_err(storage_error)?;
+    let db = api.storage_service().map_err(storage_error)?;
     let (since_secs, since_ts) = parse_since(query)?;
     let limit = parse_limit(query, config)?;
     let uuid = match query_value(query, "u") {
@@ -1477,12 +1597,15 @@ fn auction_listing_json(api: &OverloadAPI, listing: &AuctionListing) -> Value {
 
 fn auction_listings(
     query: &HashMap<String, String>,
-    config: &OverloadConfig,
+    config: &crate::core::config::OverloadConfig,
 ) -> Result<Value, ApiError> {
     let api = runtime_api()?;
     let now = now_ts();
     let limit = parse_limit(query, config)?;
-    let status = match query_value(query, "status").map(str::to_ascii_lowercase).as_deref() {
+    let status = match query_value(query, "status")
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         None | Some("active") => Some("active"),
         Some("all") => Some("all"),
         Some("sold") => Some("sold"),
@@ -1516,9 +1639,12 @@ fn auction_listings(
     }))
 }
 
-fn investigate(query: &HashMap<String, String>, config: &OverloadConfig) -> Result<Value, ApiError> {
+fn investigate(
+    query: &HashMap<String, String>,
+    config: &crate::core::config::OverloadConfig,
+) -> Result<Value, ApiError> {
     let api = runtime_api()?;
-    let db = api.storage().map_err(storage_error)?;
+    let db = api.storage_service().map_err(storage_error)?;
     let Some(name) = query_value(query, "u") else {
         return Err(ApiError::BadRequest(
             "query parameter `u` is required".into(),
@@ -1606,7 +1732,8 @@ fn investigate(query: &HashMap<String, String>, config: &OverloadConfig) -> Resu
 // --- server-thread handlers ----------------------------------------------------------------
 
 fn handle_status(host: &mut dyn ServerHost, api: &OverloadAPI) -> Result<Value, ApiError> {
-    let runtime = crate::runtime().ok_or_else(|| ApiError::Internal("runtime unavailable".into()))?;
+    let runtime =
+        crate::runtime().ok_or_else(|| ApiError::Internal("runtime unavailable".into()))?;
     let modules = runtime
         .registry()
         .names()
@@ -1688,13 +1815,67 @@ fn merge_json_object(
     Ok(())
 }
 
+pub fn classify_patch(
+    old: &OverloadConfig,
+    new: &OverloadConfig,
+    keys: Vec<String>,
+) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut affected: Vec<&'static str> = Vec::new();
+    let mut pending_restart: Vec<&'static str> = Vec::new();
+    for key in keys {
+        let module_name = match key.as_str() {
+            "log_events" => None,
+            "locale" => Some("locale"),
+            "auth" => Some("auth"),
+            "antibot" => Some("antibot"),
+            "antigrief" => Some("antigrief"),
+            "perms" => Some("perms"),
+            "admin" | "security" => Some("admin"),
+            "resourcepack" => Some("resourcepack"),
+            "essentials" => Some("essentials"),
+            "protect" => Some("protect"),
+            "display" => Some("display"),
+            "economy" => Some("economy"),
+            "menus" => Some("menus"),
+            "shop" => Some("shop"),
+            "auction" => Some("auction"),
+            "map" => Some("map"),
+            "chat_filter" => Some("chat_filter"),
+            "chat_translate" => Some("chat_translate"),
+            "updates" => Some("updates"),
+            "pregen" => Some("pregen"),
+            _ => None,
+        };
+        if let Some(name) = module_name {
+            let restart = match key.as_str() {
+                "map" => {
+                    old.map.tile_storage != new.map.tile_storage
+                        || old.map.backfill.force_load_enabled
+                            != new.map.backfill.force_load_enabled
+                }
+                "perms" => old.perms.bootstrap_admins != new.perms.bootstrap_admins,
+                _ => false,
+            };
+            if restart {
+                if !pending_restart.contains(&name) {
+                    pending_restart.push(name);
+                }
+            } else if !affected.contains(&name) {
+                affected.push(name);
+            }
+        }
+    }
+    (affected, pending_restart)
+}
+
 fn handle_config_patch(
     host: &mut dyn ServerHost,
     api: &OverloadAPI,
     patch: Value,
     token_name: &str,
 ) -> Result<Value, ApiError> {
-    let runtime = crate::runtime().ok_or_else(|| ApiError::Internal("runtime unavailable".into()))?;
+    let runtime =
+        crate::runtime().ok_or_else(|| ApiError::Internal("runtime unavailable".into()))?;
     let Value::Object(patch_object) = patch else {
         return Err(ApiError::BadRequest(
             "PATCH /api/v1/config expects a JSON object".into(),
@@ -1723,7 +1904,9 @@ fn handle_config_patch(
             continue;
         }
         let Some(slot) = base_object.get_mut(key) else {
-            return Err(ApiError::BadRequest(format!("unknown config section: {key}")));
+            return Err(ApiError::BadRequest(format!(
+                "unknown config section: {key}"
+            )));
         };
         let Some(patch_section) = value.as_object() else {
             return Err(ApiError::BadRequest(format!(
@@ -1747,11 +1930,26 @@ fn handle_config_patch(
     }
     let new_config: OverloadConfig = serde_json::from_value(base)
         .map_err(|error| ApiError::BadRequest(format!("invalid config value: {error}")))?;
-    let position = new_config.economy.symbol_position.trim().to_ascii_lowercase();
+    let position = new_config
+        .economy
+        .symbol_position
+        .trim()
+        .to_ascii_lowercase();
     if position != "prefix" && position != "suffix" {
         return Err(ApiError::BadRequest(
             "economy.symbol_position must be `prefix` or `suffix`".into(),
         ));
+    }
+    // Centralized validation (Configuration 2.0).
+    if let Err(errors) = new_config.validate() {
+        let message = errors
+            .iter()
+            .map(|e| format!("{}: {} ({})", e.section, e.field, e.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(ApiError::BadRequest(format!(
+            "invalid config value: {message}"
+        )));
     }
     // Tokens must survive the merge untouched (ai_api cannot be patched at all).
     if new_config.ai_api.tokens.len() != current.ai_api.tokens.len() {
@@ -1765,48 +1963,27 @@ fn handle_config_patch(
 
     // Determine which modules are affected by the changed config sections.
     // Only those (and their dependents) are reloaded; unrelated modules are untouched.
-    let mut affected: Vec<&str> = Vec::new();
-    for key in patch_object.keys() {
-        let module_name = match key.as_str() {
-            "log_events" => None,
-            "locale" => Some("locale"),
-            "auth" => Some("auth"),
-            "antibot" => Some("antibot"),
-            "antigrief" => Some("antigrief"),
-            "perms" => Some("perms"),
-            "admin" | "security" => Some("admin"),
-            "resourcepack" => Some("resourcepack"),
-            "essentials" => Some("essentials"),
-            "protect" => Some("protect"),
-            "display" => Some("display"),
-            "economy" => Some("economy"),
-            "menus" => Some("menus"),
-            "shop" => Some("shop"),
-            "auction" => Some("auction"),
-            "map" => Some("map"),
-            "chat_filter" => Some("chat_filter"),
-            "chat_translate" => Some("chat_translate"),
-            "updates" => Some("updates"),
-            "pregen" => Some("pregen"),
-            _ => None,
-        };
-        if let Some(name) = module_name {
-            if !affected.contains(&name) {
-                affected.push(name);
-            }
-        }
-    }
+    let (affected, pending_restart) = classify_patch(
+        &current,
+        &new_config,
+        patch_object.keys().cloned().collect(),
+    );
 
     let mut reload_errors = Vec::new();
     let mut reloaded_modules = Vec::new();
 
     // Display has its own config application path (clears tabs/sidebars).
     if affected.contains(&"display") {
-        let _ = display::apply_config_for_api(host, api, new_config.display.clone());
-        reloaded_modules.push(json!("display"));
+        match display::apply_config_for_api(host, api, new_config.display.clone()) {
+            Ok(_) => reloaded_modules.push(json!("display")),
+            Err(error) => reload_errors.push(json!({ "module": "display", "error": error })),
+        }
     }
-    let non_display_affected: Vec<&str> =
-        affected.iter().copied().filter(|name| *name != "display").collect();
+    let non_display_affected: Vec<&str> = affected
+        .iter()
+        .copied()
+        .filter(|name| *name != "display")
+        .collect();
     if !non_display_affected.is_empty() {
         let results = runtime
             .registry()
@@ -1819,15 +1996,21 @@ fn handle_config_patch(
         }
     }
     crate::modules::resync_command_trees_all(host, api);
-    if let Ok(db) = api.storage() {
-        let audit_enabled = current_config().map(|c| c.ai_api.audit_enabled).unwrap_or(true);
+    if let Ok(db) = api.storage_service() {
+        let audit_enabled = current_config()
+            .map(|c| c.ai_api.audit_enabled)
+            .unwrap_or(true);
         if audit_enabled {
             let keys = patch_object
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(",");
-            let _ = db.audit("ai_api_config_patch", Some(token_name), &format!("source=ai_api sections={keys}"));
+            let _ = db.audit(
+                "ai_api_config_patch",
+                Some(token_name),
+                &format!("source=ai_api sections={keys}"),
+            );
         }
     }
     Ok(json!({
@@ -1835,6 +2018,7 @@ fn handle_config_patch(
         "saved": true,
         "reloaded_modules": reloaded_modules,
         "reload_errors": reload_errors,
+        "pending_restart": pending_restart,
         "config": masked_config_json(&new_config)
     }))
 }
@@ -1845,7 +2029,11 @@ fn arg_str(args: &Value, key: &str) -> Result<String, ApiError> {
     };
     let text = match value {
         Value::String(text) => text.trim().to_owned(),
-        _ => return Err(ApiError::BadRequest(format!("argument `{key}` must be a string"))),
+        _ => {
+            return Err(ApiError::BadRequest(format!(
+                "argument `{key}` must be a string"
+            )));
+        }
     };
     if text.is_empty() {
         return Err(ApiError::BadRequest(format!("argument `{key}` is empty")));
@@ -1860,7 +2048,9 @@ fn opt_str(args: &Value, key: &str) -> Result<Option<String>, ApiError> {
             let text = text.trim();
             Ok((!text.is_empty()).then(|| text.to_owned()))
         }
-        Some(_) => Err(ApiError::BadRequest(format!("argument `{key}` must be a string"))),
+        Some(_) => Err(ApiError::BadRequest(format!(
+            "argument `{key}` must be a string"
+        ))),
     }
 }
 
@@ -1869,7 +2059,9 @@ fn arg_bool(args: &Value, key: &str) -> Result<bool, ApiError> {
         Some(Value::Bool(value)) => Ok(*value),
         Some(Value::String(text)) if text.eq_ignore_ascii_case("true") => Ok(true),
         Some(Value::String(text)) if text.eq_ignore_ascii_case("false") => Ok(false),
-        Some(_) => Err(ApiError::BadRequest(format!("argument `{key}` must be a boolean"))),
+        Some(_) => Err(ApiError::BadRequest(format!(
+            "argument `{key}` must be a boolean"
+        ))),
         None => Err(ApiError::BadRequest(format!("missing argument `{key}`"))),
     }
 }
@@ -1887,7 +2079,9 @@ fn opt_i32_arg(args: &Value, key: &str) -> Result<Option<i32>, ApiError> {
             .parse::<i32>()
             .map(Some)
             .map_err(|_| ApiError::BadRequest(format!("argument `{key}` must be an integer"))),
-        Some(_) => Err(ApiError::BadRequest(format!("argument `{key}` must be an integer"))),
+        Some(_) => Err(ApiError::BadRequest(format!(
+            "argument `{key}` must be an integer"
+        ))),
     }
 }
 
@@ -1898,7 +2092,11 @@ fn amount_arg(args: &Value, tool: &str) -> Result<i64, ApiError> {
     let raw = match value {
         Value::String(text) => text.clone(),
         Value::Number(number) => number.to_string(),
-        _ => return Err(ApiError::BadRequest("argument `amount` must be a number or string".into())),
+        _ => {
+            return Err(ApiError::BadRequest(
+                "argument `amount` must be a number or string".into(),
+            ));
+        }
     };
     economy::parse_cents(&raw, tool == "eco_set").map_err(ApiError::BadRequest)
 }
@@ -1924,7 +2122,9 @@ fn handle_tool(
     token_name: &str,
 ) -> Result<Value, ApiError> {
     if !args.is_object() {
-        return Err(ApiError::BadRequest("tool arguments must be a JSON object".into()));
+        return Err(ApiError::BadRequest(
+            "tool arguments must be a JSON object".into(),
+        ));
     }
     // --- authorization: categorize the tool and enforce the concrete scope before execution ---
     let required_scope = match tool {
@@ -1933,14 +2133,17 @@ fn handle_tool(
         "player_message" | "display_reload" => SCOPE_ADMIN_MODERATE,
         _ => SCOPE_ACTIONS,
     };
-    let cfg = current_config().map(|c| c.ai_api.clone()).unwrap_or_default();
-    let security = current_config().map(|c| c.security.clone()).unwrap_or_default();
-    let token = cfg
-        .tokens
-        .iter()
-        .find(|t| t.name == token_name)
-        .cloned();
-    if cfg.security_mode.to_ascii_lowercase() != "relaxed" && cfg.enforce_scopes && security.eff_enforce_strict_tool_scopes() {
+    let cfg = current_config()
+        .map(|c| c.ai_api.clone())
+        .unwrap_or_default();
+    let security = current_config()
+        .map(|c| c.security.clone())
+        .unwrap_or_default();
+    let token = cfg.tokens.iter().find(|t| t.name == token_name).cloned();
+    if cfg.security_mode.to_ascii_lowercase() != "relaxed"
+        && cfg.enforce_scopes
+        && security.eff_enforce_strict_tool_scopes()
+    {
         let Some(token) = token else {
             return Err(ApiError::Forbidden(format!(
                 "token `{token_name}` not found"
@@ -1958,7 +2161,10 @@ fn handle_tool(
                 let s = s.trim().to_ascii_lowercase();
                 s == "actions" || s == SCOPE_ACTIONS
             })
-            && !token.scopes.iter().any(|s| s.trim() == SCOPE_ADMIN_OVERRIDE)
+            && !token
+                .scopes
+                .iter()
+                .any(|s| s.trim() == SCOPE_ADMIN_OVERRIDE)
         {
             return Err(ApiError::Forbidden(format!(
                 "token `{}` cannot use admin:override via legacy actions scope",
@@ -1966,7 +2172,7 @@ fn handle_tool(
             )));
         }
     }
-    let db = api.storage().map_err(storage_error)?;
+    let db = api.storage_service().map_err(storage_error)?;
     let result = match tool {
         "perm_set_group" => {
             let player = arg_str(&args, "player")?;
@@ -1981,7 +2187,7 @@ fn handle_tool(
             db.perm_user_clear_groups(uuid).map_err(storage_error)?;
             db.perm_user_set_group(uuid, group.id)
                 .map_err(storage_error)?;
-            api.permissions().invalidate();
+            api.permission_service().invalidate();
             crate::modules::resync_command_trees_all(host, api);
             json!({
                 "ok": true,
@@ -2004,7 +2210,7 @@ fn handle_tool(
                     };
                     db.perm_user_set_node(uuid, &node, allowed)
                         .map_err(storage_error)?;
-                    api.permissions().invalidate();
+                    api.permission_service().invalidate();
                     crate::modules::resync_command_trees_all(host, api);
                     json!({
                         "ok": true,
@@ -2023,7 +2229,7 @@ fn handle_tool(
                         .ok_or_else(|| ApiError::NotFound(format!("group not found: {target}")))?;
                     db.perm_group_set_node(group.id, &node, allowed)
                         .map_err(storage_error)?;
-                    api.permissions().invalidate();
+                    api.permission_service().invalidate();
                     crate::modules::resync_command_trees_all(host, api);
                     json!({
                         "ok": true,
@@ -2048,10 +2254,20 @@ fn handle_tool(
             };
             let cents = amount_arg(&args, tool)?;
             let reason = format!("ai_api:{tool}");
+            let actor = crate::runtime()
+                .and_then(|rt| {
+                    let ctx = rt
+                        .registry()
+                        .context_for_module(&crate::modules::ai_api::AI_API)?;
+                    rt.registry().actor_from_context(&ctx)
+                })
+                .unwrap_or_else(trusted_core_actor);
             let balance = match tool {
-                "eco_give" => api.deposit(uuid, cents, &reason),
-                "eco_take" => api.withdraw(uuid, cents, &reason),
-                _ => api.set_balance(uuid, cents, &reason),
+                "eco_give" => api.deposit_with_actor(&actor, &Target::player(uuid), cents, &reason),
+                "eco_take" => {
+                    api.withdraw_with_actor(&actor, &Target::player(uuid), cents, &reason)
+                }
+                _ => api.set_balance_with_actor(&actor, &Target::player(uuid), cents, &reason),
             }
             .map_err(economy_error)?;
             json!({
@@ -2110,7 +2326,9 @@ fn handle_tool(
             let player_name = arg_str(&args, "player")?;
             let text = arg_str(&args, "text")?;
             let Some((uuid, name)) = resolve_player_with_host(api, host, &player_name) else {
-                return Err(ApiError::NotFound(format!("player not found: {player_name}")));
+                return Err(ApiError::NotFound(format!(
+                    "player not found: {player_name}"
+                )));
             };
             let Some(player) = host.player(uuid) else {
                 return Err(ApiError::NotFound(format!("player is not online: {name}")));
@@ -2143,15 +2361,26 @@ fn handle_tool(
     };
     let override_status = current_config()
         .ok()
-        .and_then(|c| c.ai_api.tokens.iter().find(|t| t.name == token_name).cloned())
+        .and_then(|c| {
+            c.ai_api
+                .tokens
+                .iter()
+                .find(|t| t.name == token_name)
+                .cloned()
+        })
         .map(|t| token_has_scope(&t, SCOPE_ADMIN_OVERRIDE))
         .unwrap_or(false);
-    let audit_enabled = current_config().map(|c| c.ai_api.audit_enabled).unwrap_or(true);
+    let audit_enabled = current_config()
+        .map(|c| c.ai_api.audit_enabled)
+        .unwrap_or(true);
     if audit_enabled {
         let _ = db.audit(
             "ai_api_tool",
             Some(token_name),
-            &format!("source=ai_api tool={tool} args={args} override={}", override_status),
+            &format!(
+                "source=ai_api tool={tool} args={args} override={}",
+                override_status
+            ),
         );
     }
     Ok(result)
